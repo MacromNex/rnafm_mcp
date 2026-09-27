@@ -1,0 +1,17 @@
+RNA Embedding Extraction Summary (Mock)
+=======================================
+
+Model: rna-fm (Mock)
+Input file: examples/data/example.fasta
+Number of sequences: 3
+Embedding dimension: 640
+Total sequence length: 213
+GC content %: 64.8
+Output directory: tests/test_embeddings_output
+Config: {'model_type': 'rna-fm', 'embedding_dim': 640, 'use_mock': True, 'batch_size': 8, 'device': 'cuda', 'normalize': False, 'config_file': None}
+
+Sequence Analysis:
+==================
+3ktw_C: length=96, A=19, U=16, G=36, C=25, GC%=63.5
+2der_D: length=72, A=13, U=12, G=22, C=25, GC%=65.3
+1p6v_B: length=45, A=5, U=10, G=16, C=14, GC%=66.7

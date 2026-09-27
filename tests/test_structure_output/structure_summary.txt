@@ -1,0 +1,25 @@
+RNA Secondary Structure Prediction Summary (Mock)
+=================================================
+
+Predictor: RNA-FM ResNet (Mock)
+Input file: examples/data/example.fasta
+Number of sequences: 3
+Total base pairs predicted: 92
+Probability threshold: 0.5
+Total sequence length: 213
+GC content %: 64.8
+Output directory: tests/test_structure_output
+Output formats: ['npy', 'txt', 'ct']
+Config: {'threshold': 0.5, 'use_mock': True, 'device': 'cuda', 'output_formats': ['npy', 'txt', 'ct'], 'formats': ['npy', 'txt', 'ct'], 'config_file': None}
+3ktw_C_pairs: 41
+3ktw_C_structure: ((()(()(())(()())()(()())))(()((((((())))()())(())(((((..))(())((()))((....(.()..)).).)))..)).))
+2der_D_pairs: 32
+2der_D_structure: ((((((()((()))))((()))((((()(((())()())())((((())))))()).(....).))))..))
+1p6v_B_pairs: 19
+1p6v_B_structure: ((((())()()(())))(()())()(((())(())))...)....
+
+Sequence Analysis:
+==================
+3ktw_C: length=96, A=19, U=16, G=36, C=25, GC%=63.5
+2der_D: length=72, A=13, U=12, G=22, C=25, GC%=65.3
+1p6v_B: length=45, A=5, U=10, G=16, C=14, GC%=66.7

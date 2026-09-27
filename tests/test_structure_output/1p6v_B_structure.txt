@@ -1,0 +1,23 @@
+>1p6v_B
+Sequence: GAUUCGACGGGGACUUCGGUCCUCGGACGCGGGUUCGAUUCCCGC
+Structure: ((((())()()(())))(()())()(((())(())))...)....
+Base pairs (19 total):
+  1-14: G-C (prob: 0.720)
+  2-15: A-U (prob: 0.620)
+  3-6: U-G (prob: 0.537)
+  4-7: U-A (prob: 0.671)
+  5-9: C-G (prob: 0.752)
+  8-11: C-G (prob: 0.739)
+  10-17: G-C (prob: 0.725)
+  12-16: G-U (prob: 0.502)
+  13-20: A-U (prob: 0.777)
+  18-22: G-C (prob: 0.610)
+  19-23: G-U (prob: 0.576)
+  21-25: C-G (prob: 0.736)
+  24-31: C-G (prob: 0.677)
+  26-30: G-C (prob: 0.795)
+  27-34: A-U (prob: 0.662)
+  28-37: C-G (prob: 0.501)
+  29-35: G-U (prob: 0.554)
+  32-41: G-C (prob: 0.682)
+  33-36: G-C (prob: 0.748)

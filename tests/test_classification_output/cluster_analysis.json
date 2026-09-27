@@ -1,0 +1,31 @@
+{
+  "num_clusters": 2,
+  "cluster_info": {
+    "cluster_0": {
+      "size": 1,
+      "sequence_names": [
+        "3ktw_C"
+      ],
+      "avg_length": 96.0,
+      "gc_content": 63.541666666666664,
+      "length_range": [
+        96,
+        96
+      ]
+    },
+    "cluster_1": {
+      "size": 2,
+      "sequence_names": [
+        "2der_D",
+        "1p6v_B"
+      ],
+      "avg_length": 58.5,
+      "gc_content": 65.8119658119658,
+      "length_range": [
+        45,
+        72
+      ]
+    }
+  },
+  "silhouette_score": -1.0
+}
