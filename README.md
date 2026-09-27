@@ -56,20 +56,25 @@ This MCP server provides access to RNA Foundation Model (RNA-FM) capabilities fo
 - Python 3.10+ for MCP server
 - Python 3.8.11 for RNA-FM models (optional, has fallbacks)
 
-### Create Environment
-Please strictly follow the dual environment setup procedure from `reports/step3_environment.md`. An example workflow is shown below.
+### Quick Setup
+
+The easiest way to set up the environment is using the provided setup script:
 
 ```bash
-# Navigate to the MCP directory
-cd /home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rnafm_mcp
+cd rnafm_mcp
+bash quick_setup.sh
+```
 
+This will automatically create the environment and install all dependencies.
+
+### Manual Installation (Alternative)
+
+If you prefer manual installation:
+
+```bash
 # Create main MCP environment (Python 3.10 for MCP server)
 mamba create -p ./env python=3.10 -y
-# or: conda create -p ./env python=3.10 -y
-
-# Activate main environment
 mamba activate ./env
-# or: conda activate ./env
 
 # Install MCP dependencies
 pip install fastmcp loguru pandas numpy tqdm
