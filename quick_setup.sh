@@ -12,11 +12,8 @@ echo "Setting up RNA-FM MCP..."
 (command -v conda >/dev/null 2>&1 && conda create -p ./env python=3.10 -y) || \
 (echo "Warning: Neither mamba nor conda found, creating venv instead" && python3 -m venv ./env)
 
-# Install Python dependencies
-./env/bin/pip install fastmcp loguru pandas numpy tqdm
-
-# Install MCP dependencies
-./env/bin/pip install --ignore-installed fastmcp
+# Install Python dependencies with a tested MCP runtime pin.
+./env/bin/pip install fastmcp==2.14.1 loguru pandas numpy tqdm
 
 echo "Setup complete for RNA-FM MCP!"
 echo "To activate: conda activate ./env"

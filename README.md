@@ -15,7 +15,7 @@
 
 ## Overview
 
-This MCP server provides access to RNA Foundation Model (RNA-FM) capabilities for analyzing RNA sequences. It offers both synchronous tools for quick analyses and asynchronous (submit) APIs for long-running tasks, with comprehensive fallback modes for testing and development.
+This MCP server provides access to RNA Foundation Model (RNA-FM) capabilities for analyzing RNA sequences. It offers synchronous tools for quick analyses and asynchronous (submit) APIs for long-running tasks. Mock mode is explicit; real mode fails closed on missing or incompatible models.
 
 ### Features
 - **RNA Sequence Embeddings**: Extract 640-dimensional contextual representations using RNA-FM
@@ -23,7 +23,7 @@ This MCP server provides access to RNA Foundation Model (RNA-FM) capabilities fo
 - **RNA Classification**: Functional clustering and family classification using embeddings + K-means
 - **Job Management**: Submit long-running tasks with progress tracking and log monitoring
 - **Batch Processing**: Process multiple files simultaneously with comprehensive analysis
-- **Mock Mode**: Fast fallback generation for testing without GPU requirements
+- **Mock Mode**: Explicit deterministic fixtures for testing without GPU requirements
 
 ### Directory Structure
 ```
@@ -32,7 +32,7 @@ This MCP server provides access to RNA Foundation Model (RNA-FM) capabilities fo
 ├── env/                    # Main MCP environment (Python 3.10)
 ├── env_py38/              # Legacy environment for RNA-FM (Python 3.8)
 ├── src/
-│   └── server.py           # MCP server with 11 tools
+│   └── server.py           # MCP server with 12 tools
 ├── scripts/
 │   ├── rna_embeddings.py      # Extract RNA sequence embeddings
 │   ├── secondary_structure.py # Predict RNA secondary structure
@@ -54,7 +54,7 @@ This MCP server provides access to RNA Foundation Model (RNA-FM) capabilities fo
 ### Prerequisites
 - Conda or Mamba (mamba recommended for faster installation)
 - Python 3.10+ for MCP server
-- Python 3.8.11 for RNA-FM models (optional, has fallbacks)
+- Python 3.8.11 for RNA-FM models (optional for mock mode; real mode fails closed)
 
 ### Quick Setup
 
@@ -65,7 +65,7 @@ cd rnafm_mcp
 bash quick_setup.sh
 ```
 
-This will automatically create the environment and install all dependencies.
+This creates Python 3.10 and installs the tested FastMCP pin (`2.14.1`).
 
 ### Manual Installation (Alternative)
 
@@ -113,8 +113,10 @@ python scripts/rna_embeddings.py \
   --output results/embeddings \
   --use-mock
 
-# Run with real RNA-FM model (requires env_py38 + GPU)
+# Run with real RNA-FM model (requires env_py38 + verified local weights)
 mamba activate ./env_py38
+export RNAFM_REPO=/absolute/path/to/RNA-FM
+export RNAFM_MODEL=/absolute/path/to/RNA-FM_pretrained.pth
 python scripts/rna_embeddings.py \
   --input examples/data/example.fasta \
   --output results/embeddings \
@@ -139,6 +141,9 @@ python scripts/secondary_structure.py \
 
 # Run with real RNA-FM ResNet model
 mamba activate ./env_py38
+export RNAFM_REPO=/absolute/path/to/RNA-FM
+export RNAFM_MODEL=/absolute/path/to/RNA-FM_pretrained.pth
+export RNAFM_SS_MODEL=/absolute/path/to/RNA-FM-ResNet_PDB-All.pth
 python scripts/secondary_structure.py \
   --input examples/data/RF00005.fasta \
   --output results/structures \
@@ -152,6 +157,7 @@ python scripts/secondary_structure.py \
 - `--threshold, -t`: Base-pair probability threshold (default: 0.5)
 - `--use-mock`: Use mock structure predictions
 - `--formats`: Output formats: npy, txt, ct (default: all)
+- `--model-path`: Optional verified local SS checkpoint; `RNAFM_SS_MODEL` is also supported
 
 #### RNA Classification and Clustering
 
@@ -171,6 +177,7 @@ python scripts/rna_classification.py \
 - `--clusters, -c`: Number of clusters for K-means (default: 3)
 - `--use-mock`: Use mock embeddings for classification
 - `--pca-components`: PCA dimensions for visualization (default: 50)
+- `--model-path`: Optional verified local RNA-FM checkpoint; `RNAFM_MODEL` is also supported
 
 ---
 
@@ -203,8 +210,8 @@ Add to `~/.claude/settings.json`:
 {
   "mcpServers": {
     "RNA-FM": {
-      "command": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rnafm_mcp/env/bin/python",
-      "args": ["/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rnafm_mcp/src/server.py"]
+      "command": "/absolute/path/to/rnafm_mcp/env/bin/python",
+      "args": ["/absolute/path/to/rnafm_mcp/src/server.py"]
     }
   }
 }
@@ -282,8 +289,8 @@ Add to `~/.gemini/settings.json`:
 {
   "mcpServers": {
     "RNA-FM": {
-      "command": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rnafm_mcp/env/bin/python",
-      "args": ["/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rnafm_mcp/src/server.py"]
+      "command": "/absolute/path/to/rnafm_mcp/env/bin/python",
+      "args": ["/absolute/path/to/rnafm_mcp/src/server.py"]
     }
   }
 }
@@ -528,9 +535,9 @@ claude mcp add RNA-FM -- $(pwd)/env/bin/python $(pwd)/src/server.py
 
 **Problem:** Tools not working
 ```bash
-# Test server directly
+# Import the server and check that its tools register
 mamba activate ./env
-python src/server.py --test
+python -c "from src.server import mcp; print(mcp.name)"
 ```
 
 **Problem:** Path issues in server
@@ -579,7 +586,7 @@ python -c "import numpy; print(numpy.__version__)"
 ```bash
 # Fall back to mock mode
 python scripts/rna_embeddings.py --input file.fasta --use-mock
-# Or check if repo/RNA-FM/ exists and is properly configured
+# Verify RNAFM_REPO and RNAFM_MODEL point to the official source and checkpoint
 ```
 
 ---
@@ -592,10 +599,8 @@ python scripts/rna_embeddings.py --input file.fasta --use-mock
 # Activate environment
 mamba activate ./env
 
-# Test individual scripts
-python scripts/rna_embeddings.py --input examples/data/example.fasta --use-mock --output /tmp/test1
-python scripts/secondary_structure.py --input examples/data/example.fasta --use-mock --output /tmp/test2
-python scripts/rna_classification.py --input examples/data/RF00005.fasta --use-mock --output /tmp/test3
+# Run audit regressions
+PYTHONPATH=scripts:src:examples python -m unittest discover -s tests -p 'test_audit_regressions.py' -v
 ```
 
 ### Starting Dev Server

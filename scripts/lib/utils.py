@@ -7,6 +7,31 @@ from typing import Union, Dict, Any, Optional
 import sys
 import importlib.util
 import hashlib
+import os
+
+
+CONFIG_SECTIONS = {
+    "embeddings": {
+        "model_type": ("model", "type"),
+        "embedding_dim": ("model", "embedding_dim"),
+        "device": ("model", "device"),
+        "batch_size": ("processing", "batch_size"),
+        "normalize": ("processing", "normalize"),
+        "use_mock": ("processing", "use_mock"),
+    },
+    "structure": {
+        "threshold": ("prediction", "threshold"),
+        "use_mock": ("prediction", "use_mock"),
+        "output_formats": ("output", "formats"),
+    },
+    "classification": {
+        "num_clusters": ("clustering", "num_clusters"),
+        "pca_components": ("clustering", "pca_components"),
+        "clustering_method": ("clustering", "method"),
+        "use_mock": ("processing", "use_mock"),
+        "embedding_dim": ("model", "embedding_dim"),
+    },
+}
 
 
 def get_script_root() -> Path:
@@ -17,7 +42,23 @@ def get_script_root() -> Path:
 
 def get_repo_path() -> Path:
     """Get the path to the RNA-FM repository."""
-    return get_script_root() / "repo" / "RNA-FM"
+    configured = os.environ.get("RNAFM_REPO")
+    return Path(configured).expanduser() if configured else get_script_root() / "repo" / "RNA-FM"
+
+
+def get_model_path(model_type: str = "rna-fm") -> Optional[Path]:
+    """Resolve a local checkpoint from env vars without embedding credentials."""
+    mapping = {
+        "rna-fm": ("RNAFM_MODEL", "RNA-FM_pretrained.pth"),
+        "mrna-fm": ("RNAFM_MRNA_MODEL", "mRNA-FM_pretrained.pth"),
+        "ss": ("RNAFM_SS_MODEL", "RNA-FM-ResNet_PDB-All.pth"),
+    }
+    env_name, default_name = mapping[model_type]
+    configured = os.environ.get(env_name)
+    if configured:
+        return Path(configured).expanduser()
+    default = get_script_root() / "pretrained" / default_name
+    return default if default.exists() else None
 
 
 def lazy_import_fm():
@@ -118,3 +159,45 @@ def merge_configs(default_config: Dict[str, Any],
         config.update(user_config)
     config.update(kwargs)
     return config
+
+
+def normalize_config(user_config: Optional[Dict[str, Any]], kind: str) -> Dict[str, Any]:
+    """Map documented nested JSON sections to flat runtime keys.
+
+    Unknown keys are retained so callers can inspect them, but they do not
+    silently masquerade as effective settings.
+    """
+    if not user_config:
+        return {}
+    if kind not in CONFIG_SECTIONS:
+        raise ValueError(f"Unknown config kind: {kind}")
+
+    normalized: Dict[str, Any] = {}
+    for key, value in user_config.items():
+        if isinstance(value, dict):
+            for nested_key, nested_value in value.items():
+                normalized[f"{key}.{nested_key}"] = nested_value
+        else:
+            normalized[key] = value
+
+    for target, (section, key) in CONFIG_SECTIONS[kind].items():
+        value = normalized.get(f"{section}.{key}")
+        if value is not None:
+            normalized[target] = value
+
+    # All three templates can place device at model.device or prediction.device.
+    if "device" not in normalized:
+        for section in ("model", "prediction", "processing"):
+            value = normalized.get(f"{section}.device")
+            if value is not None:
+                normalized["device"] = value
+                break
+
+    return normalized
+
+
+def reject_mock_fallback(use_mock: bool, detail: str = "") -> None:
+    """Fail closed when a caller explicitly requests the real model path."""
+    if not use_mock:
+        suffix = f": {detail}" if detail else ""
+        raise RuntimeError(f"Real model path failed{suffix}")

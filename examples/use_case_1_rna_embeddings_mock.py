@@ -14,8 +14,15 @@ Environment: ./env_py38 (Python 3.8 with PyTorch)
 import argparse
 import os
 import sys
+import re
 import numpy as np
 from pathlib import Path
+
+
+def safe_name(name: str) -> str:
+    base = Path(str(name)).name
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._-") or "sequence"
+
 
 def extract_mock_embeddings(input_fasta, output_dir):
     """
@@ -99,7 +106,7 @@ def extract_mock_embeddings(input_fasta, output_dir):
         embeddings = np.array(embeddings)
 
         # Save embeddings
-        output_file = os.path.join(output_dir, f"{seq_name}_embeddings.npy")
+        output_file = os.path.join(output_dir, f"{safe_name(seq_name)}_embeddings.npy")
         np.save(output_file, embeddings)
         print(f"Generated mock embeddings for {seq_name}: {embeddings.shape} -> {output_file}")
 

@@ -14,12 +14,19 @@ Environment: ./env_py38 (Python 3.8 with PyTorch and RNA-FM dependencies)
 import argparse
 import os
 import sys
+import re
 import torch
 import numpy as np
 from pathlib import Path
 
 # Add the repo path for imports
-sys.path.append('repo/RNA-FM')
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT / "repo" / "RNA-FM"))
+
+
+def safe_name(name: str) -> str:
+    base = Path(str(name)).name
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._-") or "sequence"
 
 def predict_secondary_structure(input_fasta, output_dir, threshold=0.5):
     """
@@ -41,7 +48,22 @@ def predict_secondary_structure(input_fasta, output_dir, threshold=0.5):
     # Load RNA-FM model with secondary structure predictor
     print("Loading RNA-FM model with secondary structure predictor...")
     try:
-        model, alphabet = fm.downstream.build_rnafm_resnet(type="ss")
+        backbone_path = os.environ.get("RNAFM_MODEL")
+        ss_path = os.environ.get("RNAFM_SS_MODEL")
+        if not backbone_path or not ss_path:
+            raise RuntimeError("RNAFM_MODEL and RNAFM_SS_MODEL must point to verified checkpoints")
+        import fm.pretrained as pretrained
+        import fm.downstream as downstream
+        import fm.downstream.backbones as backbones
+        original_loader = pretrained.rna_fm_t12
+
+        def local_loader(*args, **kwargs):
+            return original_loader(*args, **kwargs) if args or kwargs else original_loader(backbone_path)
+
+        pretrained.rna_fm_t12 = local_loader
+        downstream.rna_fm_t12 = local_loader
+        backbones.rna_fm_t12 = local_loader
+        model, alphabet = fm.downstream.build_rnafm_resnet(type="ss", model_location=ss_path)
         batch_converter = alphabet.get_batch_converter()
         model.eval()  # disable dropout for deterministic results
         print("Model loaded successfully")
@@ -105,21 +127,22 @@ def predict_secondary_structure(input_fasta, output_dir, threshold=0.5):
         print(f"Secondary structure probability matrix shape: {ss_prob_map.shape}")
 
         # Save probability matrix
-        prob_matrix_file = os.path.join(output_dir, f"{seq_name}_prob_matrix.npy")
+        safe = safe_name(seq_name)
+        prob_matrix_file = os.path.join(output_dir, f"{safe}_prob_matrix.npy")
         np.save(prob_matrix_file, ss_prob_map)
 
         # Convert to contact map using threshold
         contact_map = (ss_prob_map > threshold).astype(int)
 
         # Save contact map
-        contact_map_file = os.path.join(output_dir, f"{seq_name}_contact_map.npy")
+        contact_map_file = os.path.join(output_dir, f"{safe}_contact_map.npy")
         np.save(contact_map_file, contact_map)
 
         # Generate dot-bracket notation
         dot_bracket = predict_dot_bracket(ss_prob_map, threshold)
 
         # Save results in text format
-        results_file = os.path.join(output_dir, f"{seq_name}_structure.txt")
+        results_file = os.path.join(output_dir, f"{safe}_structure.txt")
         with open(results_file, 'w') as f:
             f.write(f">{seq_name}\n")
             f.write(f"Sequence: {seq_str}\n")
@@ -129,7 +152,7 @@ def predict_secondary_structure(input_fasta, output_dir, threshold=0.5):
             f.write(f"Number of predicted base pairs: {np.sum(contact_map) // 2}\n\n")
 
         # Save in CT format (connectivity table)
-        ct_file = os.path.join(output_dir, f"{seq_name}_structure.ct")
+        ct_file = os.path.join(output_dir, f"{safe}_structure.ct")
         save_ct_format(seq_str, contact_map, ct_file, seq_name)
 
         print(f"Saved results for {seq_name}:")

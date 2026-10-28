@@ -13,14 +13,58 @@ Environment: ./env_py38 (Python 3.8 with PyTorch and RNA-FM dependencies)
 """
 
 import argparse
+import csv
 import os
 import sys
-import torch
 import numpy as np
 from pathlib import Path
 
-# Add the repo path for imports
-sys.path.append('repo/RNA-FM/redevelop')
+try:
+    import torch
+except ImportError:
+    torch = None
+
+# Add the repository and sibling helper paths without relying on the caller's cwd.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
+sys.path.insert(0, str(PROJECT_ROOT / "repo" / "RNA-FM"))
+
+
+def write_mrna_features_csv(output_dir, results):
+    """Write one correctly quoted CSV row per analyzed sequence."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    path = output_dir / "mrna_features.csv"
+    fields = [
+        "sequence_name",
+        "length",
+        "num_codons",
+        "gc_content",
+        "rare_codon_freq",
+        "unique_codons",
+        "start_codons",
+        "stop_codons",
+        "embedding_norm",
+    ]
+    with path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        for result in results:
+            codon_features = result["codon_features"]
+            writer.writerow(
+                {
+                    "sequence_name": result["name"],
+                    "length": result["length"],
+                    "num_codons": result["num_codons"],
+                    "gc_content": f"{codon_features['gc_content']:.4f}",
+                    "rare_codon_freq": f"{codon_features['rare_codon_frequency']:.4f}",
+                    "unique_codons": codon_features["unique_codons"],
+                    "start_codons": codon_features["start_codons"],
+                    "stop_codons": codon_features["stop_codons"],
+                    "embedding_norm": f"{np.linalg.norm(result['embeddings']['mean']):.4f}",
+                }
+            )
+    return path
 
 def analyze_mrna_sequences(input_fasta, output_dir):
     """
@@ -30,6 +74,9 @@ def analyze_mrna_sequences(input_fasta, output_dir):
         input_fasta: Path to input FASTA file with mRNA coding sequences
         output_dir: Directory to save analysis results
     """
+    if torch is None:
+        raise RuntimeError("PyTorch is required for mRNA-FM inference")
+
     try:
         import fm
         print("Successfully imported RNA-FM module")
@@ -41,7 +88,10 @@ def analyze_mrna_sequences(input_fasta, output_dir):
     # Load mRNA-FM model
     print("Loading mRNA-FM model...")
     try:
-        model, alphabet = fm.pretrained.mrna_fm_t12()
+        model_path = os.environ.get("RNAFM_MRNA_MODEL")
+        if not model_path:
+            raise RuntimeError("RNAFM_MRNA_MODEL is not set to a verified checkpoint")
+        model, alphabet = fm.pretrained.mrna_fm_t12(model_path)
         batch_converter = alphabet.get_batch_converter()
         model.eval()
         print("mRNA-FM model loaded successfully")
@@ -288,19 +338,7 @@ def save_mrna_analysis(results, output_dir):
             frequency = total_codon_counts[codon] / total_codons
             f.write(f"{codon}: {total_codon_counts[codon]:6d} ({frequency:.4f})\\n")
 
-    # Save machine-readable data
-    csv_file = os.path.join(output_dir, "mrna_features.csv")
-    with open(csv_file, 'w') as f:
-        f.write("sequence_name,length,num_codons,gc_content,rare_codon_freq,unique_codons,start_codons,stop_codons,embedding_norm\\n")
-
-        for result in results:
-            codon_features = result['codon_features']
-            embedding_norm = np.linalg.norm(result['embeddings']['mean'])
-
-            f.write(f"{result['name']},{result['length']},{result['num_codons']},")
-            f.write(f"{codon_features['gc_content']:.4f},{codon_features['rare_codon_frequency']:.4f},")
-            f.write(f"{codon_features['unique_codons']},{codon_features['start_codons']},")
-            f.write(f"{codon_features['stop_codons']},{embedding_norm:.4f}\\n")
+    csv_file = write_mrna_features_csv(output_dir, results)
 
     print(f"Analysis files saved:")
     print(f"  - Embeddings: {embeddings_file}")

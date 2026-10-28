@@ -5,6 +5,7 @@ from typing import Dict, Any, Optional
 import json
 from pathlib import Path
 from datetime import datetime
+import re
 
 
 class JobStatus(Enum):
@@ -28,6 +29,12 @@ class JobStore:
         self.jobs_dir = jobs_dir
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
 
+    def get_job_dir(self, job_id: str) -> Path:
+        """Return a validated child directory; reject IDs that can traverse."""
+        if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
+            raise ValueError(f"Invalid job_id: {job_id!r}")
+        return self.jobs_dir / job_id
+
     def save_metadata(self, job_id: str, metadata: Dict[str, Any]) -> None:
         """Save job metadata to disk.
 
@@ -35,7 +42,7 @@ class JobStore:
             job_id: Job identifier
             metadata: Job metadata dictionary
         """
-        job_dir = self.jobs_dir / job_id
+        job_dir = self.get_job_dir(job_id)
         job_dir.mkdir(parents=True, exist_ok=True)
 
         meta_file = job_dir / "metadata.json"
@@ -51,7 +58,7 @@ class JobStore:
         Returns:
             Job metadata dictionary or None if not found
         """
-        meta_file = self.jobs_dir / job_id / "metadata.json"
+        meta_file = self.get_job_dir(job_id) / "metadata.json"
         if meta_file.exists():
             try:
                 with open(meta_file) as f:
@@ -90,15 +97,4 @@ class JobStore:
         Returns:
             True if job exists, False otherwise
         """
-        return (self.jobs_dir / job_id).exists()
-
-    def get_job_dir(self, job_id: str) -> Path:
-        """Get job directory path.
-
-        Args:
-            job_id: Job identifier
-
-        Returns:
-            Path to job directory
-        """
-        return self.jobs_dir / job_id
+        return self.get_job_dir(job_id).exists()

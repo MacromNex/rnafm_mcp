@@ -1,0 +1,574 @@
+#!/usr/bin/env python3
+"""Regression tests for the cycle-1 audit findings.
+
+Run with:
+    python -m unittest discover -s tests -p 'test_audit_regressions.py' -v
+"""
+
+import argparse
+import csv
+import importlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+SRC = ROOT / "src"
+EXAMPLES = ROOT / "examples"
+sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(SRC))
+sys.path.insert(0, str(EXAMPLES))
+
+
+class SafeNameTests(unittest.TestCase):
+    def test_sanitizes_path_traversal_in_sequence_name(self):
+        from lib.io import safe_name
+
+        self.assertEqual(safe_name("../escaped"), "escaped")
+        self.assertEqual(safe_name("/tmp/absolute"), "absolute")
+        self.assertEqual(safe_name("../../"), "sequence")
+
+    def test_rejects_job_id_traversal(self):
+        from jobs.store import JobStore
+
+        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+            store = JobStore(Path(tmp))
+            with self.assertRaises(ValueError):
+                store.get_job_dir("../outside")
+            with self.assertRaises(ValueError):
+                store.load_metadata("/tmp/absolute-job")
+
+
+class ConfigTests(unittest.TestCase):
+    def test_nested_embedding_config_is_flattened(self):
+        from lib.utils import normalize_config
+
+        raw = {
+            "model": {"type": "mrna-fm", "embedding_dim": 1280, "device": "cpu"},
+            "processing": {"batch_size": 2, "normalize": True, "use_mock": True},
+        }
+        config = normalize_config(raw, "embeddings")
+        self.assertEqual(config["model_type"], "mrna-fm")
+        self.assertEqual(config["embedding_dim"], 1280)
+        self.assertEqual(config["device"], "cpu")
+        self.assertEqual(config["batch_size"], 2)
+        self.assertTrue(config["normalize"])
+        self.assertTrue(config["use_mock"])
+
+    def test_nested_structure_and_classification_configs_are_flattened(self):
+        from lib.utils import normalize_config
+
+        structure = normalize_config(
+            {
+                "prediction": {"threshold": 0.7, "use_mock": True, "device": "cpu"},
+                "output": {"formats": ["npy", "ct"]},
+            },
+            "structure",
+        )
+        self.assertEqual(structure["threshold"], 0.7)
+        self.assertTrue(structure["use_mock"])
+        self.assertEqual(structure["device"], "cpu")
+        self.assertEqual(structure["output_formats"], ["npy", "ct"])
+
+        classification = normalize_config(
+            {
+                "clustering": {"num_clusters": 4, "pca_components": 2},
+                "processing": {"use_mock": True, "device": "cpu"},
+            },
+            "classification",
+        )
+        self.assertEqual(classification["num_clusters"], 4)
+        self.assertEqual(classification["pca_components"], 2)
+        self.assertTrue(classification["use_mock"])
+        self.assertEqual(classification["device"], "cpu")
+
+
+class CliTests(unittest.TestCase):
+    def _parse(self, module_name, argv, defaults):
+        module = importlib.import_module(module_name)
+        parser = argparse.ArgumentParser()
+        module.add_arguments(parser, defaults)
+        return parser.parse_args(argv)
+
+    def _parse_overrides(self, module_name, argv, defaults):
+        module = importlib.import_module(module_name)
+        parser = argparse.ArgumentParser()
+        module.add_arguments(parser, defaults)
+        return module.extract_overrides(parser.parse_args(argv))
+
+    def test_cli_does_not_override_config_with_defaults(self):
+        overrides = self._parse_overrides(
+            "rna_embeddings",
+            ["--input", "x.fasta", "--config", "c.json"],
+            {
+                "model_type": "rna-fm",
+                "use_mock": False,
+                "batch_size": 8,
+                "device": "cuda",
+                "normalize": False,
+            },
+        )
+        self.assertEqual(overrides, {})
+
+        overrides = self._parse_overrides(
+            "rna_embeddings",
+            ["--input", "x.fasta", "--model-type", "mrna-fm", "--use-mock"],
+            {
+                "model_type": "rna-fm",
+                "use_mock": False,
+                "batch_size": 8,
+                "device": "cuda",
+                "normalize": False,
+            },
+        )
+        self.assertEqual(
+            overrides,
+            {"model_type": "mrna-fm", "use_mock": True},
+        )
+
+    def test_structure_formats_parse_as_list(self):
+        overrides = self._parse_overrides(
+            "secondary_structure",
+            ["--input", "x.fasta", "--formats", "npy", "ct"],
+            {"threshold": 0.5, "use_mock": False, "device": "cuda"},
+        )
+        self.assertEqual(overrides["output_formats"], ["npy", "ct"])
+
+
+class RealModeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp")
+        self.root = Path(self.tmp.name)
+        self.fasta = self.root / "input.fasta"
+        self.fasta.write_text(">one\nACGUACGU\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_embeddings_real_mode_does_not_fall_back_to_mock(self):
+        import rna_embeddings
+
+        with mock.patch.object(rna_embeddings, "extract_real_embeddings", return_value=None):
+            with self.assertRaises(RuntimeError):
+                rna_embeddings.run_rna_embeddings(
+                    self.fasta, self.root / "out", use_mock=False, device="cpu"
+                )
+
+    def test_classification_real_mode_does_not_fall_back_to_mock(self):
+        import rna_classification
+
+        with mock.patch.object(
+            rna_classification,
+            "extract_embeddings_for_classification",
+            side_effect=RuntimeError("real model failed"),
+        ):
+            with self.assertRaises(RuntimeError):
+                rna_classification.run_rna_classification(
+                    self.fasta,
+                    self.root / "out",
+                    use_mock=False,
+                    device="cpu",
+                    num_clusters=1,
+                )
+
+    def test_structure_real_mode_does_not_fall_back_to_mock(self):
+        import secondary_structure
+
+        with mock.patch.object(
+            secondary_structure, "predict_real_secondary_structure", return_value=None
+        ):
+            with self.assertRaises(RuntimeError):
+                secondary_structure.run_secondary_structure(
+                    self.fasta, self.root / "out", use_mock=False, device="cpu"
+                )
+
+
+class ArtifactTests(unittest.TestCase):
+    def test_structure_text_and_ct_use_non_crossing_pairs(self):
+        import secondary_structure
+
+        seq = "GGGAAACCC"
+        seq_len = len(seq)
+        probabilities = [[0.0] * seq_len for _ in range(seq_len)]
+        for i, j in ((0, 8), (1, 7), (2, 4), (3, 5)):
+            probabilities[i][j] = probabilities[j][i] = 0.9
+        probability_matrix = __import__("numpy").array(probabilities)
+        pairs = secondary_structure.non_crossing_pairs(probability_matrix, 0.5)
+        structure = secondary_structure.pairs_to_dot_bracket(seq_len, pairs)
+        self.assertEqual(structure, "((.....))")
+        self.assertFalse(secondary_structure.has_crossing(pairs))
+
+    def test_ct_final_column_is_always_one(self):
+        import secondary_structure
+
+        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+            output = Path(tmp)
+            seq = "GGGAAACCC"
+            probabilities = __import__("numpy").zeros((len(seq), len(seq)))
+            pairs = [(0, 8), (1, 7)]
+            for i, j in pairs:
+                probabilities[i, j] = probabilities[j, i] = 0.9
+            predictions = {
+                "x": {
+                    "probability_matrix": probabilities,
+                    "structure_string": "(((...)))",
+                    "base_pairs": pairs,
+                    "threshold": 0.5,
+                    "prediction_type": "mock",
+                }
+            }
+            secondary_structure.save_structure_outputs(
+                predictions, [("x", seq)], output, ["ct"]
+            )
+            final_column = [
+                int(line.split()[-1])
+                for line in (output / "x_structure.ct").read_text().splitlines()[1:]
+            ]
+            self.assertTrue(final_column)
+            self.assertEqual(set(final_column), {1})
+
+    def test_example_csv_files_are_parseable(self):
+        results = [
+            {
+                "name": "one",
+                "length": 6,
+                "num_codons": 2,
+                "codon_features": {
+                    "gc_content": 0.5,
+                    "rare_codon_frequency": 0.0,
+                    "unique_codons": 2,
+                    "start_codons": 0,
+                    "stop_codons": 0,
+                },
+                "embeddings": {"mean": __import__("numpy").ones(4)},
+            },
+            {
+                "name": "two,comma",
+                "length": 6,
+                "num_codons": 2,
+                "codon_features": {
+                    "gc_content": 0.5,
+                    "rare_codon_frequency": 0.0,
+                    "unique_codons": 2,
+                    "start_codons": 0,
+                    "stop_codons": 0,
+                },
+                "embeddings": {"mean": __import__("numpy").ones(4)},
+            },
+        ]
+        module = importlib.import_module("use_case_4_mrna_expression")
+        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+            path = module.write_mrna_features_csv(Path(tmp), results)
+            with path.open() as handle:
+                rows = list(csv.reader(handle))
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0][0], "sequence_name")
+        self.assertEqual(rows[2][0], "two,comma")
+
+    def test_utr_csv_has_unique_columns_and_rows(self):
+        module = importlib.import_module("use_case_5_utr_function")
+        results = [
+            {
+                "name": "one",
+                "length": 6,
+                "utr_features": {"length": 6, "gc_content": 0.5, "has_kozak": True},
+                "embeddings": {"mean": __import__("numpy").ones(4)},
+            },
+            {
+                "name": "two",
+                "length": 7,
+                "utr_features": {"length": 7, "gc_content": 0.6, "has_kozak": False},
+                "embeddings": {"mean": __import__("numpy").ones(4)},
+            },
+        ]
+        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+            path = module.write_utr_features_csv(Path(tmp), "5UTR", results)
+            with path.open() as handle:
+                rows = list(csv.reader(handle))
+            header = rows[0]
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(len(header), len(set(header)))
+        self.assertEqual(rows[2][0], "two")
+
+    def test_classification_outputs_are_json_serializable(self):
+        import rna_classification
+
+        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+            output = Path(tmp) / "classification"
+            rna_classification.run_rna_classification(
+                ROOT / "examples/data/example.fasta",
+                output,
+                use_mock=True,
+                num_clusters=2,
+                pca_components=2,
+            )
+            for name in ("cluster_assignments.json", "cluster_analysis.json"):
+                with (output / name).open() as handle:
+                    json.load(handle)
+
+    def test_mrna_embeddings_are_not_padded_to_batch_maximum(self):
+        import rna_embeddings
+
+        class FakeSlice:
+            def __init__(self, start, stop):
+                self.start = start
+                self.stop = stop
+
+            def indices(self, length):
+                return self.start, min(self.stop or length, length), 1
+
+        class FakeTensor:
+            def __init__(self, shape):
+                self.shape = tuple(shape)
+
+            def __getitem__(self, item):
+                if not isinstance(item, tuple):
+                    item = (item,)
+                shape = []
+                for size, selector in zip(self.shape, item):
+                    if isinstance(selector, int):
+                        continue
+                    if isinstance(selector, slice):
+                        start, stop, _ = selector.indices(size)
+                        shape.append(stop - start)
+                    else:
+                        shape.append(len(range(*selector.indices(size))))
+                shape.extend(self.shape[len(item):])
+                return FakeTensor(shape)
+
+            def cpu(self):
+                return self
+
+            def numpy(self):
+                return self
+
+        class FakeModel:
+            def eval(self):
+                return self
+
+            def cuda(self):
+                return self
+
+            def cpu(self):
+                return self
+
+            def __call__(self, tokens, repr_layers):
+                return {"representations": FakeTensor((3, 34, 1280))}
+
+        class FakeAlphabet:
+            def get_batch_converter(self):
+                def convert(batch):
+                    return [x[0] for x in batch], [x[1] for x in batch], object()
+
+                return convert
+
+        fake_fm = mock.Mock()
+        fake_fm.pretrained.rna_fm_t12.return_value = (FakeModel(), FakeAlphabet())
+        fake_fm.pretrained.mrna_fm_t12.return_value = (FakeModel(), FakeAlphabet())
+        sequences = [("long", "A" * 96), ("short", "A" * 45)]
+        with mock.patch.object(rna_embeddings, "lazy_import_fm", return_value=fake_fm), \
+             mock.patch.object(rna_embeddings, "TORCH_AVAILABLE", True), \
+             mock.patch.object(
+                 rna_embeddings,
+                 "torch",
+                 mock.Mock(
+                     no_grad=mock.Mock(
+                         return_value=mock.Mock(
+                             __enter__=mock.Mock(return_value=None),
+                             __exit__=mock.Mock(return_value=False),
+                         )
+                     )
+                 ),
+                 create=True,
+             ):
+            result = rna_embeddings.extract_real_embeddings(
+                sequences, model_type="mrna-fm", device="cpu"
+            )
+        self.assertEqual(result["long"].shape[0], 32)
+        self.assertEqual(result["short"].shape[0], 15)
+
+
+
+class JobManagerTests(unittest.TestCase):
+    def test_subprocess_uses_current_interpreter_and_absolute_input(self):
+        from jobs.manager import JobManager
+
+        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+            root = Path(tmp)
+            script = root / "probe.py"
+            output_marker = root / "cwd.txt"
+            input_file = root / "input.fasta"
+            input_file.write_text(">x\nACGU\n")
+            script.write_text(
+                "import argparse,json,os,sys\n"
+                "p=argparse.ArgumentParser();p.add_argument('--input');"
+                "p.add_argument('--output');a=p.parse_args()\n"
+                "print(json.dumps({'cwd':os.getcwd(),'input':a.input,"
+                "'output':a.output,'exe':sys.executable}))\n"
+            )
+            manager = JobManager(root / "jobs")
+            submit = manager.submit_job(
+                str(script), {"input": str(input_file)}, "probe"
+            )
+            for _ in range(100):
+                status = manager.get_job_status(submit["job_id"])
+                if status["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(status["status"], "completed")
+
+    def test_list_arguments_are_passed_as_multiple_values(self):
+        from jobs.manager import JobManager
+
+        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+            root = Path(tmp)
+            script = root / "probe.py"
+            script.write_text(
+                "import argparse,json\n"
+                "p=argparse.ArgumentParser()\n"
+                "p.add_argument('--formats',nargs='+',choices=['npy','txt','ct'])\n"
+                "p.add_argument('--output')\n"
+                "a=p.parse_args();print(json.dumps(a.formats))\n"
+            )
+            manager = JobManager(root / "jobs")
+            submit = manager.submit_job(
+                str(script), {"formats": ["npy", "txt", "ct"]}, "formats"
+            )
+            for _ in range(100):
+                status = manager.get_job_status(submit["job_id"])
+                if status["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(status["status"], "completed")
+            log = (manager.store.get_job_dir(submit["job_id"]) / "job.log").read_text()
+            self.assertEqual(json.loads(log.splitlines()[-1]), ["npy", "txt", "ct"])
+
+    def test_output_dir_is_honored(self):
+        from jobs.manager import JobManager
+
+        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+            root = Path(tmp)
+            script = root / "probe.py"
+            input_file = root / "input.fasta"
+            input_file.write_text(">x\nACGU\n")
+            script.write_text(
+                "import argparse,pathlib\n"
+                "p=argparse.ArgumentParser();p.add_argument('--input');"
+                "p.add_argument('--output');a=p.parse_args()\n"
+                "pathlib.Path(a.output).mkdir(parents=True,exist_ok=True)\n"
+                "pathlib.Path(a.output,'done.txt').write_text('ok')\n"
+            )
+            requested = root / "requested"
+            manager = JobManager(root / "jobs")
+            submit = manager.submit_job(
+                str(script),
+                {"input": str(input_file), "output_dir": str(requested)},
+                "probe",
+            )
+            for _ in range(100):
+                status = manager.get_job_status(submit["job_id"])
+                if status["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(status["status"], "completed")
+            self.assertTrue((requested / "done.txt").exists())
+
+    def test_running_job_after_restart_is_cancellable(self):
+        from jobs.manager import JobManager
+
+        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+            root = Path(tmp)
+            manager = JobManager(root)
+            job_id = "deadbeef"
+            manager.store.save_metadata(
+                job_id,
+                {
+                    "job_id": job_id,
+                    "job_name": "stale",
+                    "script": "x.py",
+                    "args": {},
+                    "status": "running",
+                    "submitted_at": "2026-01-01T00:00:00",
+                    "started_at": "2026-01-01T00:00:01",
+                    "completed_at": None,
+                    "error": None,
+                    "output_files": [],
+                },
+            )
+            result = manager.cancel_job(job_id)
+            self.assertEqual(result["status"], "success")
+            self.assertEqual(manager.get_job_status(job_id)["status"], "cancelled")
+
+
+class McpMetricsTests(unittest.TestCase):
+    def test_sync_structure_and_classification_metrics_match_metadata(self):
+        import server
+
+        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+            root = Path(tmp)
+            result = server.predict_secondary_structure.fn(
+                str(ROOT / "examples/data/example.fasta"),
+                str(root / "structure"),
+                use_mock=True,
+            )
+            self.assertEqual(
+                result["total_base_pairs"], result["metadata"]["total_base_pairs"]
+            )
+            result = server.classify_rna_sequences.fn(
+                str(ROOT / "examples/data/example.fasta"),
+                str(root / "classification"),
+                num_clusters=2,
+                use_mock=True,
+            )
+            self.assertEqual(result["num_clusters"], 2)
+            self.assertEqual(sum(result["cluster_sizes"]), 3)
+            self.assertAlmostEqual(
+                result["silhouette_score"],
+                result["metadata"]["silhouette_score"],
+            )
+
+
+class DocumentationTests(unittest.TestCase):
+    def test_readme_has_no_machine_specific_paths_and_correct_tool_count(self):
+        text = (ROOT / "README.md").read_text()
+        self.assertNotIn("/home/xux/", text)
+        self.assertIn("12 tools", text)
+        self.assertNotIn("11 tools", text)
+
+    def test_quick_setup_pins_fastmcp(self):
+        text = (ROOT / "quick_setup.sh").read_text()
+        self.assertIn("fastmcp==2.14.1", text)
+
+    def test_script_docs_describe_fail_closed_real_mode(self):
+        text = (ROOT / "scripts" / "README.md").read_text()
+        self.assertIn("Real mode fails closed", text)
+        self.assertNotIn("auto-fallback to mock if model unavailable", text)
+
+    def test_example_entrypoints_do_not_depend_on_redevelop_cwd(self):
+        for path in sorted((ROOT / "examples").glob("use_case_*.py")):
+            text = path.read_text()
+            self.assertNotIn("repo/RNA-FM/redevelop", text, path.name)
+
+    def test_example_real_paths_support_verified_local_checkpoints(self):
+        expectations = {
+            "use_case_1_rna_embeddings.py": ("RNAFM_MODEL", "RNAFM_MRNA_MODEL"),
+            "use_case_2_secondary_structure.py": ("RNAFM_MODEL", "RNAFM_SS_MODEL"),
+            "use_case_3_rna_classification.py": ("RNAFM_MODEL",),
+        }
+        for filename, env_names in expectations.items():
+            text = (ROOT / "examples" / filename).read_text()
+            for env_name in env_names:
+                self.assertIn(env_name, text, filename)
+            self.assertNotIn("repr_layers=[33]", text, filename)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

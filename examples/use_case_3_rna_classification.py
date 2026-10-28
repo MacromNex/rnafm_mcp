@@ -18,8 +18,9 @@ import torch
 import numpy as np
 from pathlib import Path
 
-# Add the repo path for imports
-sys.path.append('repo/RNA-FM')
+# Add the repo path without relying on the caller's cwd.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT / "repo" / "RNA-FM"))
 
 def classify_rna_families(input_fasta, output_dir, n_clusters=5):
     """
@@ -40,7 +41,10 @@ def classify_rna_families(input_fasta, output_dir, n_clusters=5):
 
     # Load RNA-FM model
     print("Loading RNA-FM model...")
-    model, alphabet = fm.pretrained.rna_fm_t12()
+    model_path = os.environ.get("RNAFM_MODEL")
+    if not model_path:
+        raise RuntimeError("RNAFM_MODEL is not set to a verified checkpoint")
+    model, alphabet = fm.pretrained.rna_fm_t12(model_path)
     batch_converter = alphabet.get_batch_converter()
     model.eval()
 

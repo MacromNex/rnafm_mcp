@@ -6,6 +6,23 @@ from pathlib import Path
 from typing import Union, List, Tuple, Dict, Any
 import json
 import os
+import re
+
+
+def safe_name(name: str, fallback: str = "sequence") -> str:
+    """Return a filename-safe label that cannot escape its output directory."""
+    base = Path(str(name)).name
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._-")
+    return cleaned or fallback
+
+
+def resolve_inside(root: Union[str, Path], name: str) -> Path:
+    """Resolve a child path and reject traversal or absolute overrides."""
+    root_path = Path(root).resolve()
+    candidate = (root_path / name).resolve()
+    if candidate == root_path or root_path not in candidate.parents:
+        raise ValueError(f"Path escapes allowed root: {name}")
+    return candidate
 
 
 def load_fasta(file_path: Union[str, Path]) -> List[Tuple[str, str]]:

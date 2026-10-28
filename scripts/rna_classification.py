@@ -43,8 +43,15 @@ except ImportError:
     SKLEARN_AVAILABLE = False
 
 # Local utilities
-from lib.io import load_fasta, ensure_output_dir, write_summary_file
-from lib.utils import lazy_import_fm, sequence_stats, merge_configs, create_deterministic_seed
+from lib.io import load_fasta, ensure_output_dir, write_summary_file, safe_name
+from lib.utils import (
+    lazy_import_fm,
+    sequence_stats,
+    merge_configs,
+    create_deterministic_seed,
+    normalize_config,
+    get_model_path,
+)
 
 # ==============================================================================
 # Configuration (extracted from use case)
@@ -100,7 +107,8 @@ def simple_kmeans(embeddings: np.ndarray, k: int, max_iters: int = 100) -> np.nd
 # ==============================================================================
 def extract_embeddings_for_classification(sequences: List[Tuple[str, str]],
                                          use_mock: bool = False,
-                                         device: str = "cuda") -> np.ndarray:
+                                         device: str = "cuda",
+                                         model_path: Optional[str] = None) -> np.ndarray:
     """Extract embeddings suitable for classification.
 
     Args:
@@ -151,13 +159,12 @@ def extract_embeddings_for_classification(sequences: List[Tuple[str, str]],
         # Use real RNA-FM embeddings
         fm = lazy_import_fm()
         if fm is None:
-            print("RNA-FM unavailable, using mock embeddings...")
-            return extract_embeddings_for_classification(sequences, use_mock=True)
+            raise RuntimeError("RNA-FM unavailable; use --use-mock to run the mock path explicitly")
 
         try:
             # Load RNA-FM model
             print("Loading RNA-FM model...")
-            model, alphabet = fm.pretrained.rna_fm_t12()
+            model, alphabet = fm.pretrained.rna_fm_t12(model_path)
             batch_converter = alphabet.get_batch_converter()
             model.eval()
 
@@ -172,17 +179,15 @@ def extract_embeddings_for_classification(sequences: List[Tuple[str, str]],
                     tokens = tokens.cuda()
 
                 with torch.no_grad():
-                    results = model(tokens, repr_layers=[33])
+                    results = model(tokens, repr_layers=[12])
                     # Pool embeddings (mean over sequence length)
-                    seq_embedding = results["representations"][33][0, 1:len(seq_str)+1].mean(dim=0)
+                    seq_embedding = results["representations"][12][0, 1:len(seq_str)+1].mean(dim=0)
                     embeddings.append(seq_embedding.cpu().numpy())
 
             return np.array(embeddings)
 
         except Exception as e:
-            print(f"Error extracting real embeddings: {e}")
-            print("Falling back to mock embeddings...")
-            return extract_embeddings_for_classification(sequences, use_mock=True)
+            raise RuntimeError(f"Real embedding extraction failed: {e}") from e
 
 
 def perform_clustering(embeddings: np.ndarray,
@@ -220,7 +225,7 @@ def perform_clustering(embeddings: np.ndarray,
         if n_samples > num_clusters:
             try:
                 silhouette = silhouette_score(embeddings_reduced, cluster_labels)
-            except:
+            except (ValueError, RuntimeError):
                 silhouette = -1.0
         else:
             silhouette = -1.0
@@ -260,6 +265,15 @@ def analyze_clusters(sequences: List[Tuple[str, str]],
     Returns:
         Dict with cluster analysis
     """
+    def json_safe(value):
+        if isinstance(value, np.generic):
+            return value.item()
+        if isinstance(value, dict):
+            return {key: json_safe(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [json_safe(item) for item in value]
+        return value
+
     cluster_labels = cluster_results["cluster_labels"]
     num_clusters = len(set(cluster_labels))
 
@@ -280,11 +294,11 @@ def analyze_clusters(sequences: List[Tuple[str, str]],
             "length_range": [stats.get('min_length', 0), stats.get('max_length', 0)]
         }
 
-    return {
+    return json_safe({
         "num_clusters": num_clusters,
         "cluster_info": cluster_info,
-        "silhouette_score": cluster_results.get("silhouette_score", -1)
-    }
+        "silhouette_score": float(cluster_results.get("silhouette_score", -1)),
+    })
 
 
 def run_rna_classification(
@@ -339,7 +353,8 @@ def run_rna_classification(
     embeddings = extract_embeddings_for_classification(
         sequences,
         config['use_mock'],
-        config['device']
+        config['device'],
+        config.get('model_path')
     )
     print(f"Extracted embeddings: {embeddings.shape}")
 
@@ -389,7 +404,9 @@ def run_rna_classification(
 
         # Print cluster summary
         print("\nCluster Summary:")
-        for cluster_id in range(config['num_clusters']):
+        for cluster_id in sorted(
+            int(key.rsplit("_", 1)[-1]) for key in analysis["cluster_info"]
+        ):
             cluster_info = analysis["cluster_info"][f"cluster_{cluster_id}"]
             print(f"  Cluster {cluster_id}: {cluster_info['size']} sequences, "
                   f"avg_length={cluster_info['avg_length']:.1f}, "
@@ -430,7 +447,7 @@ def run_rna_classification(
             "input_file": str(input_file),
             "num_sequences": len(sequences),
             "num_clusters": config['num_clusters'],
-            "silhouette_score": analysis.get('silhouette_score', -1),
+            "silhouette_score": float(analysis.get('silhouette_score', -1)),
             "config": config
         }
     }
@@ -439,23 +456,42 @@ def run_rna_classification(
 # ==============================================================================
 # CLI Interface
 # ==============================================================================
-def main():
-    parser = argparse.ArgumentParser(
-        description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+def add_arguments(parser, defaults=None):
+    defaults = defaults or {}
     parser.add_argument('--input', '-i', required=True, help='Input FASTA file path')
     parser.add_argument('--output', '-o', help='Output directory path')
     parser.add_argument('--config', '-c', help='Config file (JSON)')
-    parser.add_argument('--clusters', '-k', type=int, default=3,
+    parser.add_argument('--clusters', '-k', type=int, default=argparse.SUPPRESS,
                        help='Number of clusters (default: 3)')
-    parser.add_argument('--use-mock', action='store_true',
+    parser.add_argument('--use-mock', action='store_true', default=argparse.SUPPRESS,
                        help='Force use of mock embeddings')
-    parser.add_argument('--device', choices=['cuda', 'cpu'], default='cuda',
+    parser.add_argument('--device', choices=['cuda', 'cpu'], default=argparse.SUPPRESS,
                        help='Device to use (default: cuda)')
-    parser.add_argument('--pca-components', type=int, default=50,
+    parser.add_argument('--pca-components', type=int, default=argparse.SUPPRESS,
                        help='PCA components for dimensionality reduction (default: 50)')
+    parser.add_argument('--model-path', default=argparse.SUPPRESS,
+                       help='Path to a verified local RNA-FM checkpoint')
+    return parser
 
+
+def extract_overrides(args):
+    overrides = {
+        key: value
+        for key, value in vars(args).items()
+        if key not in {'input', 'output', 'config'}
+    }
+    if 'clusters' in overrides:
+        overrides['num_clusters'] = overrides.pop('clusters')
+    return overrides
+
+
+def main():
+    parser = add_arguments(
+        argparse.ArgumentParser(
+            description=__doc__,
+            formatter_class=argparse.RawDescriptionHelpFormatter
+        )
+    )
     args = parser.parse_args()
 
     # Check for scikit-learn
@@ -463,18 +499,16 @@ def main():
         print("Warning: scikit-learn not available. Using simple clustering implementation.")
 
     # Load config if provided
-    config = None
+    config = {}
     if args.config:
         with open(args.config) as f:
-            config = json.load(f)
+            config = normalize_config(json.load(f), "classification")
 
-    # Override config with command line arguments
-    overrides = {
-        'num_clusters': args.clusters,
-        'use_mock': args.use_mock,
-        'device': args.device,
-        'pca_components': args.pca_components
-    }
+    overrides = extract_overrides(args)
+    if 'model_path' not in overrides:
+        default_model = get_model_path('rna-fm')
+        if default_model:
+            overrides['model_path'] = str(default_model)
 
     # Run
     try:

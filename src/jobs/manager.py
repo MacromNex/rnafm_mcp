@@ -4,6 +4,8 @@ import uuid
 import subprocess
 import threading
 import time
+import sys
+import os
 from pathlib import Path
 from datetime import datetime
 from typing import Optional, Dict, Any
@@ -35,7 +37,9 @@ class JobManager:
         self,
         script_path: str,
         args: Dict[str, Any],
-        job_name: str = None
+        job_name: str = None,
+        output_dir: Optional[str] = None,
+        env: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """Submit a new job for background execution.
 
@@ -47,6 +51,8 @@ class JobManager:
         Returns:
             Dict with job_id and status
         """
+        if output_dir is None and args.get("output_dir"):
+            output_dir = str(args["output_dir"])
         job_id = str(uuid.uuid4())[:8]
         job_dir = self.store.get_job_dir(job_id)
         job_dir.mkdir(parents=True, exist_ok=True)
@@ -57,6 +63,7 @@ class JobManager:
             "job_name": job_name or f"job_{job_id}",
             "script": script_path,
             "args": args,
+            "requested_output_dir": output_dir,
             "status": JobStatus.PENDING.value,
             "submitted_at": datetime.now().isoformat(),
             "started_at": None,
@@ -69,7 +76,7 @@ class JobManager:
         logger.info(f"Job {job_id} submitted: {script_path}")
 
         # Start job in background thread
-        self._start_job_async(job_id, script_path, args, job_dir)
+        self._start_job_async(job_id, script_path, args, job_dir, output_dir, env)
 
         return {
             "status": "submitted",
@@ -77,7 +84,11 @@ class JobManager:
             "message": f"Job submitted. Use get_job_status('{job_id}') to check progress."
         }
 
-    def _start_job_async(self, job_id: str, script_path: str, args: Dict, job_dir: Path):
+    def _start_job_async(
+        self, job_id: str, script_path: str, args: Dict, job_dir: Path,
+        output_dir: Optional[str] = None,
+        env: Optional[Dict[str, str]] = None,
+    ):
         """Start job execution in background thread.
 
         Args:
@@ -88,7 +99,7 @@ class JobManager:
         """
         def run_job():
             try:
-                self._execute_job(job_id, script_path, args, job_dir)
+                self._execute_job(job_id, script_path, args, job_dir, output_dir, env)
             except Exception as e:
                 logger.error(f"Job {job_id} execution failed: {e}")
                 metadata = self.store.load_metadata(job_id)
@@ -101,7 +112,11 @@ class JobManager:
         thread = threading.Thread(target=run_job, daemon=True)
         thread.start()
 
-    def _execute_job(self, job_id: str, script_path: str, args: Dict, job_dir: Path):
+    def _execute_job(
+        self, job_id: str, script_path: str, args: Dict, job_dir: Path,
+        output_dir: Optional[str] = None,
+        env: Optional[Dict[str, str]] = None,
+    ):
         """Execute the actual job.
 
         Args:
@@ -121,24 +136,32 @@ class JobManager:
 
         try:
             # Build command
-            cmd = ["python", script_path]
+            cmd = [sys.executable, str(Path(script_path).resolve())]
 
             # Add arguments
             for key, value in args.items():
+                if key == "output_dir":
+                    continue
                 if value is not None:
                     flag_name = f"--{key.replace('_', '-')}"
                     if isinstance(value, bool):
                         # Boolean flags: only add the flag if True
                         if value:
                             cmd.append(flag_name)
+                    elif isinstance(value, (list, tuple)):
+                        cmd.append(flag_name)
+                        cmd.extend(str(item) for item in value)
                     else:
                         # Regular arguments: add flag and value
                         cmd.extend([flag_name, str(value)])
 
             # Set output directory
-            output_dir = job_dir / "output"
-            output_dir.mkdir(exist_ok=True)
-            cmd.extend(["--output", str(output_dir)])
+            requested_output = (
+                Path(output_dir).expanduser().resolve() if output_dir else None
+            )
+            output_path = requested_output or job_dir / "output"
+            output_path.mkdir(parents=True, exist_ok=True)
+            cmd.extend(["--output", str(output_path)])
 
             # Setup logging
             log_file = job_dir / "job.log"
@@ -150,7 +173,8 @@ class JobManager:
                     cmd,
                     stdout=log,
                     stderr=subprocess.STDOUT,
-                    cwd=str(Path(script_path).parent)
+                    cwd=str(Path.cwd()),
+                    env={**os.environ, **(env or {})},
                 )
 
                 # Track the process
@@ -162,7 +186,7 @@ class JobManager:
             # Update status based on return code
             if return_code == 0:
                 metadata["status"] = JobStatus.COMPLETED.value
-                metadata["output_files"] = self._collect_output_files(output_dir)
+                metadata["output_files"] = self._collect_output_files(output_path)
                 logger.info(f"Job {job_id} completed successfully")
             else:
                 metadata["status"] = JobStatus.FAILED.value
@@ -176,6 +200,10 @@ class JobManager:
 
         finally:
             metadata["completed_at"] = datetime.now().isoformat()
+            metadata["output_directory"] = str(output_path)
+            metadata["requested_output_dir"] = (
+                str(requested_output) if requested_output else None
+            )
             self.store.save_metadata(job_id, metadata)
             self._running_processes.pop(job_id, None)
 
@@ -249,7 +277,7 @@ class JobManager:
             }
 
         job_dir = self.store.get_job_dir(job_id)
-        output_dir = job_dir / "output"
+        output_dir = Path(metadata.get("output_directory") or job_dir / "output")
 
         result = {
             "status": "success",
@@ -340,6 +368,12 @@ class JobManager:
             current_status = metadata.get("status")
             if current_status in [JobStatus.COMPLETED.value, JobStatus.FAILED.value, JobStatus.CANCELLED.value]:
                 return {"status": "error", "error": f"Job {job_id} is already {current_status}"}
+            if current_status in [JobStatus.PENDING.value, JobStatus.RUNNING.value]:
+                metadata["status"] = JobStatus.CANCELLED.value
+                metadata["completed_at"] = datetime.now().isoformat()
+                metadata["error"] = "Cancelled after server restart; no live process was owned by this server"
+                self.store.save_metadata(job_id, metadata)
+                return {"status": "success", "message": f"Job {job_id} cancelled"}
             else:
                 return {"status": "error", "error": f"Job {job_id} is not currently running"}
 

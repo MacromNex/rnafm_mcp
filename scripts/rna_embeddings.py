@@ -34,8 +34,15 @@ except ImportError:
     TORCH_AVAILABLE = False
 
 # Local utilities
-from lib.io import load_fasta, ensure_output_dir, write_summary_file
-from lib.utils import lazy_import_fm, sequence_stats, merge_configs, create_deterministic_seed
+from lib.io import load_fasta, ensure_output_dir, write_summary_file, safe_name
+from lib.utils import (
+    lazy_import_fm,
+    sequence_stats,
+    merge_configs,
+    create_deterministic_seed,
+    normalize_config,
+    get_model_path,
+)
 
 # ==============================================================================
 # Configuration (extracted from use case)
@@ -103,7 +110,8 @@ def generate_mock_embeddings(sequences: List[Tuple[str, str]],
 def extract_real_embeddings(sequences: List[Tuple[str, str]],
                           model_type: str = "rna-fm",
                           batch_size: int = 8,
-                          device: str = "cuda") -> Optional[Dict[str, np.ndarray]]:
+                          device: str = "cuda",
+                          model_path: Optional[str] = None) -> Optional[Dict[str, np.ndarray]]:
     """Extract real RNA embeddings using RNA-FM model.
 
     Extracted from examples/use_case_1_rna_embeddings.py with lazy loading
@@ -131,11 +139,11 @@ def extract_real_embeddings(sequences: List[Tuple[str, str]],
         # Load the appropriate model
         if model_type == "mrna-fm":
             print("Loading mRNA-FM model...")
-            model, alphabet = fm.pretrained.mrna_fm_t12()
+            model, alphabet = fm.pretrained.mrna_fm_t12(model_path)
             print("Note: mRNA-FM requires sequences with length divisible by 3 (codons)")
         else:
             print("Loading RNA-FM model...")
-            model, alphabet = fm.pretrained.rna_fm_t12()
+            model, alphabet = fm.pretrained.rna_fm_t12(model_path)
 
         batch_converter = alphabet.get_batch_converter()
         model.eval()  # Disable dropout for deterministic results
@@ -156,9 +164,13 @@ def extract_real_embeddings(sequences: List[Tuple[str, str]],
     embeddings = {}
 
     try:
+        # mRNA-FM tokenizes codons; batching padded sequences would give every
+        # sequence the longest token count instead of its own codon length.
+        effective_batch_size = 1 if model_type == "mrna-fm" else batch_size
+
         # Process sequences in batches
-        for i in range(0, len(sequences), batch_size):
-            batch_sequences = sequences[i:i+batch_size]
+        for i in range(0, len(sequences), effective_batch_size):
+            batch_sequences = sequences[i:i+effective_batch_size]
             batch_data = [(name, seq) for name, seq in batch_sequences]
 
             # Convert to model input format
@@ -169,17 +181,20 @@ def extract_real_embeddings(sequences: List[Tuple[str, str]],
 
             # Extract embeddings
             with torch.no_grad():
-                results = model(batch_tokens, repr_layers=[33])
-                batch_embeddings = results["representations"][33]
+                results = model(batch_tokens, repr_layers=[12])
+                batch_embeddings = results["representations"][12]
 
             # Store embeddings for each sequence
             for j, (seq_name, seq_str) in enumerate(batch_sequences):
-                seq_len = len(seq_str)
+                seq_len = len(seq_str) // 3 if model_type == "mrna-fm" else len(seq_str)
                 # Extract embeddings for actual sequence length (excluding special tokens)
                 seq_embedding = batch_embeddings[j, 1:seq_len+1].cpu().numpy()
                 embeddings[seq_name] = seq_embedding
 
-            print(f"Processed batch {i//batch_size + 1}/{(len(sequences)-1)//batch_size + 1}")
+            print(
+                f"Processed batch {i//effective_batch_size + 1}/"
+                f"{(len(sequences)-1)//effective_batch_size + 1}"
+            )
 
     except Exception as e:
         print(f"Error during embedding extraction: {e}")
@@ -242,13 +257,14 @@ def run_rna_embeddings(
             sequences,
             config['model_type'],
             config['batch_size'],
-            config['device']
+            config['device'],
+            config.get('model_path')
         )
 
         if embeddings is None:
-            print("Real embedding extraction failed. Falling back to mock generation...")
-            embeddings = generate_mock_embeddings(sequences, config['embedding_dim'])
-            embedding_type = "Mock (fallback)"
+            raise RuntimeError(
+                "Real embedding extraction failed; use --use-mock to run the mock path explicitly"
+            )
         else:
             embedding_type = "Real RNA-FM"
 
@@ -264,7 +280,7 @@ def run_rna_embeddings(
 
         # Save individual embedding files
         for seq_name, embedding in embeddings.items():
-            embedding_file = output_dir / f"{seq_name}_embeddings.npy"
+            embedding_file = output_dir / f"{safe_name(seq_name)}_embeddings.npy"
             np.save(embedding_file, embedding)
             print(f"Saved embeddings for {seq_name}: {embedding.shape} -> {embedding_file}")
 
@@ -306,42 +322,57 @@ def run_rna_embeddings(
 # ==============================================================================
 # CLI Interface
 # ==============================================================================
-def main():
-    parser = argparse.ArgumentParser(
-        description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+def add_arguments(parser, defaults=None):
+    """Add CLI options without forcing defaults over config-file values."""
+    defaults = defaults or {}
     parser.add_argument('--input', '-i', required=True, help='Input FASTA file path')
     parser.add_argument('--output', '-o', help='Output directory path')
     parser.add_argument('--config', '-c', help='Config file (JSON)')
     parser.add_argument('--model-type', choices=['rna-fm', 'mrna-fm'],
-                       default='rna-fm', help='Model type (default: rna-fm)')
-    parser.add_argument('--use-mock', action='store_true',
+                       default=argparse.SUPPRESS,
+                       help='Model type (default: rna-fm)')
+    parser.add_argument('--use-mock', action='store_true', default=argparse.SUPPRESS,
                        help='Force use of mock embeddings')
-    parser.add_argument('--batch-size', type=int, default=8,
+    parser.add_argument('--batch-size', type=int, default=argparse.SUPPRESS,
                        help='Batch size for processing (default: 8)')
-    parser.add_argument('--device', choices=['cuda', 'cpu'], default='cuda',
+    parser.add_argument('--device', choices=['cuda', 'cpu'], default=argparse.SUPPRESS,
                        help='Device to use (default: cuda)')
-    parser.add_argument('--normalize', action='store_true',
+    parser.add_argument('--normalize', action='store_true', default=argparse.SUPPRESS,
                        help='Normalize embeddings')
+    parser.add_argument('--model-path', default=argparse.SUPPRESS,
+                       help='Path to a verified local RNA-FM/mRNA-FM checkpoint')
+    return parser
 
-    args = parser.parse_args()
 
-    # Load config if provided
-    config = None
-    if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
-
-    # Override config with command line arguments
-    overrides = {
-        'model_type': args.model_type,
-        'use_mock': args.use_mock,
-        'batch_size': args.batch_size,
-        'device': args.device,
-        'normalize': args.normalize
+def extract_overrides(args):
+    """Return only options explicitly supplied on the command line."""
+    return {
+        key: value
+        for key, value in vars(args).items()
+        if key not in {'input', 'output', 'config'}
     }
 
+
+def main():
+    parser = add_arguments(
+        argparse.ArgumentParser(
+            description=__doc__,
+            formatter_class=argparse.RawDescriptionHelpFormatter
+        )
+    )
+    args = parser.parse_args()
+
+    config = {}
+    if args.config:
+        with open(args.config) as f:
+            config = normalize_config(json.load(f), "embeddings")
+
+    overrides = extract_overrides(args)
+    model_type = overrides.get('model_type', config.get('model_type', DEFAULT_CONFIG['model_type']))
+    if 'model_path' not in overrides:
+        default_model = get_model_path(model_type)
+        if default_model:
+            overrides['model_path'] = str(default_model)
     # Run
     try:
         result = run_rna_embeddings(

@@ -14,11 +14,18 @@ Environment: ./env_py38 (Python 3.8 with PyTorch and RNA-FM dependencies)
 import argparse
 import os
 import sys
+import re
 import torch
 from pathlib import Path
 
 # Add the repo path for imports
-sys.path.append('repo/RNA-FM')
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT / "repo" / "RNA-FM"))
+
+
+def safe_name(name: str) -> str:
+    base = Path(str(name)).name
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._-") or "sequence"
 
 def extract_embeddings(input_fasta, output_dir, model_type="rna-fm", use_mRNA=False):
     """
@@ -41,11 +48,17 @@ def extract_embeddings(input_fasta, output_dir, model_type="rna-fm", use_mRNA=Fa
     # Load the appropriate model
     if use_mRNA:
         print("Loading mRNA-FM model...")
-        model, alphabet = fm.pretrained.mrna_fm_t12()
+        model_path = os.environ.get("RNAFM_MRNA_MODEL")
+        if not model_path:
+            raise RuntimeError("RNAFM_MRNA_MODEL is not set to a verified checkpoint")
+        model, alphabet = fm.pretrained.mrna_fm_t12(model_path)
         print("Note: mRNA-FM requires sequences with length divisible by 3 (codons)")
     else:
         print("Loading RNA-FM model...")
-        model, alphabet = fm.pretrained.rna_fm_t12()
+        model_path = os.environ.get("RNAFM_MODEL")
+        if not model_path:
+            raise RuntimeError("RNAFM_MODEL is not set to a verified checkpoint")
+        model, alphabet = fm.pretrained.rna_fm_t12(model_path)
 
     batch_converter = alphabet.get_batch_converter()
     model.eval()  # disable dropout for deterministic results
@@ -107,7 +120,7 @@ def extract_embeddings(input_fasta, output_dir, model_type="rna-fm", use_mRNA=Fa
 
     for i, (seq_name, seq_str) in enumerate(zip(batch_labels, batch_strs)):
         seq_embeddings = embeddings_np[i, 1:len(seq_str)+1]  # Remove BOS/EOS tokens
-        output_file = os.path.join(output_dir, f"{seq_name}_embeddings.npy")
+        output_file = os.path.join(output_dir, f"{safe_name(seq_name)}_embeddings.npy")
         np.save(output_file, seq_embeddings)
         print(f"Saved embeddings for {seq_name}: {seq_embeddings.shape} -> {output_file}")
 

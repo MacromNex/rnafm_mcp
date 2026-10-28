@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Optional, List
 import sys
 import os
+import json
+import uuid
 
 # Setup paths
 SCRIPT_DIR = Path(__file__).parent.resolve()
@@ -218,7 +220,8 @@ def submit_rna_embeddings(
             "use_mock": use_mock,
             "config": config_file
         },
-        job_name=job_name or "rna_embeddings"
+        job_name=job_name or "rna_embeddings",
+        output_dir=output_dir,
     )
 
 
@@ -279,7 +282,7 @@ def predict_secondary_structure(
         return {
             "status": "success",
             "num_sequences": metadata.get('num_sequences', 0),
-            "total_base_pairs": result.get('statistics', {}).get('total_base_pairs', 0),
+            "total_base_pairs": metadata.get('total_base_pairs', 0),
             "output_dir": result.get('output_dir'),
             "processing_time": metadata.get('processing_time', 0),
             "metadata": metadata
@@ -330,10 +333,11 @@ def submit_secondary_structure(
             "input": input_file,
             "threshold": threshold,
             "use_mock": use_mock,
-            "formats": ",".join(formats) if formats else "npy,txt,ct",
+            "formats": formats or ["npy", "txt", "ct"],
             "config": config_file
         },
-        job_name=job_name or "secondary_structure"
+        job_name=job_name or "secondary_structure",
+        output_dir=output_dir,
     )
 
 
@@ -392,14 +396,19 @@ def classify_rna_sequences(
 
         # Extract key information for MCP response
         metadata = result.get('metadata', {})
-        clustering = result.get('clustering', {})
+        analysis = result.get('analysis', {})
 
         return {
             "status": "success",
             "num_sequences": metadata.get('num_sequences', 0),
-            "num_clusters": clustering.get('n_clusters', num_clusters),
-            "cluster_sizes": clustering.get('cluster_sizes', []),
-            "silhouette_score": clustering.get('silhouette_score', 0.0),
+            "num_clusters": metadata.get('num_clusters', num_clusters),
+            "cluster_sizes": [
+                info["size"]
+                for _, info in sorted(
+                    (analysis.get('cluster_info') or {}).items()
+                )
+            ],
+            "silhouette_score": metadata.get('silhouette_score', -1.0),
             "output_dir": result.get('output_dir'),
             "processing_time": metadata.get('processing_time', 0),
             "metadata": metadata
@@ -453,7 +462,8 @@ def submit_rna_classification(
             "pca_components": pca_components,
             "config": config_file
         },
-        job_name=job_name or "rna_classification"
+        job_name=job_name or "rna_classification",
+        output_dir=output_dir,
     )
 
 
@@ -491,11 +501,12 @@ def submit_batch_rna_analysis(
     if analysis_type not in ["embeddings", "structure", "classification", "all"]:
         return {"status": "error", "error": "Invalid analysis_type. Must be 'embeddings', 'structure', 'classification', or 'all'"}
 
-    # Create a batch script that processes all files
-    script_content = f"""
+    # Keep inputs out of generated Python source; they arrive via the child env.
+    script_content = """\
 #!/usr/bin/env python3
 import sys
 import os
+import hashlib
 import subprocess
 from pathlib import Path
 import json
@@ -503,21 +514,21 @@ import json
 def run_script(script_name, input_file, output_dir, use_mock=True):
     \"\"\"Run a script as subprocess and return success status.\"\"\"
     try:
-        scripts_dir = Path(__file__).parent.parent / 'scripts'
+        scripts_dir = Path(os.environ['RNAFM_SCRIPTS_DIR'])
         script_path = scripts_dir / script_name
 
-        cmd = ["python", str(script_path), "--input", input_file, "--output", str(output_dir)]
+        cmd = [sys.executable, str(script_path), "--input", input_file, "--output", str(output_dir)]
         if use_mock:
             cmd.append("--use-mock")
 
-        print(f"Running: {{' '.join(cmd)}}")
+        print(f"Running: {' '.join(cmd)}")
         result = subprocess.run(cmd, capture_output=True, text=True, check=True)
-        return {{"status": "success", "output": result.stdout}}
+        return {"status": "success", "output": result.stdout}
 
     except subprocess.CalledProcessError as e:
-        return {{"status": "error", "error": str(e), "stderr": e.stderr}}
+        return {"status": "error", "error": str(e), "stderr": e.stderr}
     except Exception as e:
-        return {{"status": "error", "error": str(e)}}
+        return {"status": "error", "error": str(e)}
 
 def main():
     import argparse
@@ -530,29 +541,34 @@ def main():
     output_dir = Path(args.output)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    input_files = {input_files}
+    input_files = json.loads(os.environ['RNAFM_BATCH_INPUTS'])
     results = []
+    failed_count = 0
 
     for i, input_file in enumerate(input_files):
-        file_name = Path(input_file).stem
+        digest = hashlib.sha1(str(Path(input_file).resolve()).encode()).hexdigest()[:8]
+        file_name = f"{Path(input_file).stem}_{digest}"
         file_output = output_dir / file_name
         file_output.mkdir(parents=True, exist_ok=True)
 
-        print(f"Processing {{i+1}}/{{len(input_files)}}: {{input_file}}")
+        print(f"Processing {i+1}/{len(input_files)}: {input_file}")
 
-        file_results = {{"input_file": input_file}}
+        file_results = {"input_file": input_file}
 
         if args.analysis_type in ['embeddings', 'all']:
             result = run_script('rna_embeddings.py', input_file, str(file_output / 'embeddings'), args.use_mock)
             file_results['embeddings'] = result
+            failed_count += result['status'] != 'success'
 
         if args.analysis_type in ['structure', 'all']:
             result = run_script('secondary_structure.py', input_file, str(file_output / 'structure'), args.use_mock)
             file_results['structure'] = result
+            failed_count += result['status'] != 'success'
 
         if args.analysis_type in ['classification', 'all']:
             result = run_script('rna_classification.py', input_file, str(file_output / 'classification'), args.use_mock)
             file_results['classification'] = result
+            failed_count += result['status'] != 'success'
 
         results.append(file_results)
 
@@ -560,14 +576,19 @@ def main():
     with open(output_dir / 'batch_summary.json', 'w') as f:
         json.dump(results, f, indent=2, default=str)
 
-    print(f"Batch analysis completed. Results saved to {{output_dir}}")
+    print(f"Batch analysis completed. Results saved to {output_dir}")
+    if failed_count:
+        print(f"Batch analysis failed {failed_count} analysis step(s)", file=sys.stderr)
+        return 1
+    return 0
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
 """
 
-    # Save the batch script
-    batch_script_path = MCP_ROOT / "temp_batch_script.py"
+    script_dir = Path(os.environ.get("RNAFM_BATCH_SCRIPT_DIR", MCP_ROOT / "tmp"))
+    script_dir.mkdir(parents=True, exist_ok=True)
+    batch_script_path = script_dir / f"temp_batch_script_{uuid.uuid4().hex}.py"
     with open(batch_script_path, 'w') as f:
         f.write(script_content)
 
@@ -578,7 +599,12 @@ if __name__ == "__main__":
                 "analysis_type": analysis_type,
                 "use_mock": use_mock
             },
-            job_name=job_name or f"batch_analysis_{len(input_files)}_files"
+            job_name=job_name or f"batch_analysis_{len(input_files)}_files",
+            output_dir=output_dir,
+            env={
+                "RNAFM_BATCH_INPUTS": json.dumps(input_files),
+                "RNAFM_SCRIPTS_DIR": str(SCRIPTS_DIR),
+            },
         )
     except Exception as e:
         # Clean up the temp script on error

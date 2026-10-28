@@ -13,14 +13,57 @@ Environment: ./env_py38 (Python 3.8 with PyTorch and RNA-FM dependencies)
 """
 
 import argparse
+import csv
 import os
 import sys
-import torch
 import numpy as np
 from pathlib import Path
 
-# Add the repo path for imports
-sys.path.append('repo/RNA-FM/redevelop')
+try:
+    import torch
+except ImportError:
+    torch = None
+
+# Add the repository without relying on the caller's cwd.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT / "repo" / "RNA-FM"))
+
+
+def write_utr_features_csv(output_dir, region_type, results):
+    """Write a CSV with unique headers and correctly escaped values."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    path = output_dir / f"{region_type.lower()}_features.csv"
+    if not results:
+        path.write_text("")
+        return path
+
+    feature_keys = []
+    seen = set()
+    for key in results[0]["utr_features"]:
+        name = "utr_length" if key == "length" else key
+        if name in seen:
+            continue
+        seen.add(name)
+        feature_keys.append((key, name))
+
+    fields = ["sequence_name"] + [name for _, name in feature_keys] + ["embedding_norm"]
+    with path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        for result in results:
+            row = {"sequence_name": result["name"]}
+            for source_key, output_key in feature_keys:
+                value = result["utr_features"][source_key]
+                if isinstance(value, bool):
+                    row[output_key] = "1" if value else "0"
+                elif isinstance(value, float):
+                    row[output_key] = f"{value:.6f}"
+                else:
+                    row[output_key] = value
+            row["embedding_norm"] = f"{np.linalg.norm(result['embeddings']['mean']):.6f}"
+            writer.writerow(row)
+    return path
 
 def analyze_utr_function(input_fasta, output_dir, region_type="5UTR"):
     """
@@ -31,6 +74,9 @@ def analyze_utr_function(input_fasta, output_dir, region_type="5UTR"):
         output_dir: Directory to save analysis results
         region_type: Type of UTR region ("5UTR" or "3UTR")
     """
+    if torch is None:
+        raise RuntimeError("PyTorch is required for RNA-FM inference")
+
     try:
         import fm
         print("Successfully imported RNA-FM module")
@@ -41,7 +87,10 @@ def analyze_utr_function(input_fasta, output_dir, region_type="5UTR"):
 
     # Load RNA-FM model
     print("Loading RNA-FM model...")
-    model, alphabet = fm.pretrained.rna_fm_t12()
+    model_path = os.environ.get("RNAFM_MODEL")
+    if not model_path:
+        raise RuntimeError("RNAFM_MODEL is not set to a verified checkpoint")
+    model, alphabet = fm.pretrained.rna_fm_t12(model_path)
     batch_converter = alphabet.get_batch_converter()
     model.eval()
 
@@ -426,28 +475,7 @@ def save_utr_analysis(results, output_dir, region_type):
 
             f.write("-" * 60 + "\\n")
 
-    # Save feature matrix for machine learning
-    features_file = os.path.join(output_dir, f"{region_type.lower()}_features.csv")
-    with open(features_file, 'w') as f:
-        # Write header
-        if results:
-            sample_features = results[0]['utr_features']
-            header = ['sequence_name', 'length'] + list(sample_features.keys()) + ['embedding_norm']
-            f.write(','.join(header) + '\\n')
-
-            # Write data
-            for result in results:
-                row = [result['name'], str(result['length'])]
-                for key in sample_features.keys():
-                    value = result['utr_features'][key]
-                    if isinstance(value, bool):
-                        row.append('1' if value else '0')
-                    else:
-                        row.append(f"{value:.6f}" if isinstance(value, float) else str(value))
-
-                embedding_norm = np.linalg.norm(result['embeddings']['mean'])
-                row.append(f"{embedding_norm:.6f}")
-                f.write(','.join(row) + '\\n')
+    write_utr_features_csv(output_dir, region_type, results)
 
     # Save regulatory elements summary
     elements_file = os.path.join(output_dir, f"{region_type.lower()}_regulatory_elements.txt")

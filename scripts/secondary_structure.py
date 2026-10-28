@@ -34,8 +34,15 @@ except ImportError:
     TORCH_AVAILABLE = False
 
 # Local utilities
-from lib.io import load_fasta, ensure_output_dir, write_summary_file
-from lib.utils import lazy_import_fm, sequence_stats, merge_configs, create_deterministic_seed
+from lib.io import load_fasta, ensure_output_dir, write_summary_file, safe_name
+from lib.utils import (
+    lazy_import_fm,
+    sequence_stats,
+    merge_configs,
+    create_deterministic_seed,
+    normalize_config,
+    get_model_path,
+)
 
 # ==============================================================================
 # Configuration (extracted from use case)
@@ -45,6 +52,8 @@ DEFAULT_CONFIG = {
     "use_mock": False,       # Use mock predictions if model unavailable
     "device": "cuda",        # "cuda" or "cpu"
     "output_formats": ["npy", "txt", "ct"],  # Output formats
+    "model_path": None,      # Local SS ResNet checkpoint
+    "backbone_path": None,   # Local RNA-FM checkpoint
 }
 
 # ==============================================================================
@@ -88,20 +97,12 @@ def generate_mock_structure_predictions(sequences: List[Tuple[str, str]],
                 elif (base1, base2) in [('G', 'U'), ('U', 'G')]:  # Wobble pairs
                     prob_matrix[i, j] = prob_matrix[j, i] = np.random.uniform(0.2, 0.6)
 
-        # Generate structure string based on threshold
-        structure = ['.' for _ in range(seq_len)]
-        pairs = []
-
-        for i in range(seq_len):
-            for j in range(i + 3, seq_len):
-                if prob_matrix[i, j] > threshold and structure[i] == '.' and structure[j] == '.':
-                    structure[i] = '('
-                    structure[j] = ')'
-                    pairs.append((i, j))
+        pairs = non_crossing_pairs(prob_matrix, threshold)
+        structure = pairs_to_dot_bracket(seq_len, pairs)
 
         predictions[seq_name] = {
             "probability_matrix": prob_matrix,
-            "structure_string": ''.join(structure),
+            "structure_string": structure,
             "base_pairs": pairs,
             "threshold": threshold,
             "prediction_type": "mock"
@@ -110,9 +111,47 @@ def generate_mock_structure_predictions(sequences: List[Tuple[str, str]],
     return predictions
 
 
+def non_crossing_pairs(probability_matrix: np.ndarray, threshold: float) -> List[Tuple[int, int]]:
+    """Select high-probability pairs while forbidding pseudoknot crossings."""
+    seq_len = probability_matrix.shape[0]
+    candidates = [
+        (float(probability_matrix[i, j]), i, j)
+        for i in range(seq_len)
+        for j in range(i + 3, seq_len)
+        if float(probability_matrix[i, j]) > threshold
+    ]
+    candidates.sort(reverse=True)
+
+    pairs: List[Tuple[int, int]] = []
+    for _, i, j in candidates:
+        if any((i < a < j < b) or (a < i < b < j) for a, b in pairs):
+            continue
+        pairs.append((i, j))
+
+    return sorted(pairs)
+
+
+def pairs_to_dot_bracket(seq_len: int, pairs: List[Tuple[int, int]]) -> str:
+    structure = ["."] * seq_len
+    for i, j in pairs:
+        structure[i] = "("
+        structure[j] = ")"
+    return "".join(structure)
+
+
+def has_crossing(pairs: List[Tuple[int, int]]) -> bool:
+    return any(
+        (i < a < j < b) or (a < i < b < j)
+        for index, (i, j) in enumerate(pairs)
+        for a, b in pairs[index + 1:]
+    )
+
+
 def predict_real_secondary_structure(sequences: List[Tuple[str, str]],
                                     threshold: float = 0.5,
-                                    device: str = "cuda") -> Optional[Dict[str, Dict[str, Any]]]:
+                                    device: str = "cuda",
+                                    model_path: Optional[str] = None,
+                                    backbone_path: Optional[str] = None) -> Optional[Dict[str, Dict[str, Any]]]:
     """Predict real RNA secondary structure using RNA-FM + ResNet.
 
     Extracted from examples/use_case_2_secondary_structure.py with lazy loading
@@ -138,7 +177,26 @@ def predict_real_secondary_structure(sequences: List[Tuple[str, str]],
     try:
         # Load RNA-FM model with secondary structure predictor
         print("Loading RNA-FM model with secondary structure predictor...")
-        model, alphabet = fm.downstream.build_rnafm_resnet(type="ss")
+        backbone_path = backbone_path or get_model_path("rna-fm")
+        if backbone_path:
+            import fm.pretrained as pretrained
+            import fm.downstream as downstream
+            import fm.downstream.backbones as backbones
+
+            original_loader = pretrained.rna_fm_t12
+
+            def local_loader(*args, **kwargs):
+                if args or kwargs:
+                    return original_loader(*args, **kwargs)
+                return original_loader(str(backbone_path))
+
+            pretrained.rna_fm_t12 = local_loader
+            downstream.rna_fm_t12 = local_loader
+            backbones.rna_fm_t12 = local_loader
+
+        model, alphabet = fm.downstream.build_rnafm_resnet(
+            type="ss", model_location=model_path
+        )
         batch_converter = alphabet.get_batch_converter()
         model.eval()  # Disable dropout for deterministic results
 
@@ -170,22 +228,15 @@ def predict_real_secondary_structure(sequences: List[Tuple[str, str]],
 
             # Predict secondary structure
             with torch.no_grad():
-                prob_matrix = model(tokens)[0, 1:seq_len+1, 1:seq_len+1].cpu().numpy()
+                output = model({"description": [seq_name], "token": tokens})
+                prob_matrix = output["r-ss"][0, 1:seq_len+1, 1:seq_len+1].cpu().numpy()
 
-            # Generate structure string based on threshold
-            structure = ['.' for _ in range(seq_len)]
-            pairs = []
-
-            for i in range(seq_len):
-                for j in range(i + 3, seq_len):
-                    if prob_matrix[i, j] > threshold and structure[i] == '.' and structure[j] == '.':
-                        structure[i] = '('
-                        structure[j] = ')'
-                        pairs.append((i, j))
+            pairs = non_crossing_pairs(prob_matrix, threshold)
+            structure = pairs_to_dot_bracket(seq_len, pairs)
 
             predictions[seq_name] = {
                 "probability_matrix": prob_matrix,
-                "structure_string": ''.join(structure),
+                "structure_string": structure,
                 "base_pairs": pairs,
                 "threshold": threshold,
                 "prediction_type": "RNA-FM"
@@ -226,13 +277,13 @@ def save_structure_outputs(predictions: Dict[str, Dict[str, Any]],
 
         # Save probability matrix (.npy)
         if "npy" in output_formats:
-            prob_file = output_dir / f"{seq_name}_probability_matrix.npy"
+            prob_file = output_dir / f"{safe_name(seq_name)}_probability_matrix.npy"
             np.save(prob_file, prob_matrix)
             saved_files["npy"].append(str(prob_file))
 
         # Save structure string (.txt)
         if "txt" in output_formats:
-            txt_file = output_dir / f"{seq_name}_structure.txt"
+            txt_file = output_dir / f"{safe_name(seq_name)}_structure.txt"
             with open(txt_file, 'w') as f:
                 f.write(f">{seq_name}\n")
                 f.write(f"Sequence: {seq_str}\n")
@@ -244,7 +295,7 @@ def save_structure_outputs(predictions: Dict[str, Dict[str, Any]],
 
         # Save CT format (Connect Table)
         if "ct" in output_formats:
-            ct_file = output_dir / f"{seq_name}_structure.ct"
+            ct_file = output_dir / f"{safe_name(seq_name)}_structure.ct"
             with open(ct_file, 'w') as f:
                 f.write(f"{len(seq_str)} {seq_name}\n")
 
@@ -256,7 +307,7 @@ def save_structure_outputs(predictions: Dict[str, Dict[str, Any]],
 
                 # Write CT format
                 for i, base in enumerate(seq_str):
-                    f.write(f"{i+1} {base} {i} {i+2} {pairing[i]} {i+1}\n")
+                    f.write(f"{i+1} {base} {i} {i+2} {pairing[i]} 1\n")
             saved_files["ct"].append(str(ct_file))
 
     return saved_files
@@ -315,13 +366,15 @@ def run_secondary_structure(
         predictions = predict_real_secondary_structure(
             sequences,
             config['threshold'],
-            config['device']
+            config['device'],
+            config.get('model_path'),
+            config.get('backbone_path'),
         )
 
         if predictions is None:
-            print("Real structure prediction failed. Falling back to mock generation...")
-            predictions = generate_mock_structure_predictions(sequences, config['threshold'])
-            prediction_type = "Mock (fallback)"
+            raise RuntimeError(
+                "Real structure prediction failed; use --use-mock to run the mock path explicitly"
+            )
         else:
             prediction_type = "RNA-FM + ResNet"
 
@@ -392,38 +445,60 @@ def run_secondary_structure(
 # ==============================================================================
 # CLI Interface
 # ==============================================================================
-def main():
-    parser = argparse.ArgumentParser(
-        description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+def add_arguments(parser, defaults=None):
+    defaults = defaults or {}
     parser.add_argument('--input', '-i', required=True, help='Input FASTA file path')
     parser.add_argument('--output', '-o', help='Output directory path')
     parser.add_argument('--config', '-c', help='Config file (JSON)')
-    parser.add_argument('--threshold', '-t', type=float, default=0.5,
+    parser.add_argument('--threshold', '-t', type=float, default=argparse.SUPPRESS,
                        help='Probability threshold for base pairing (default: 0.5)')
-    parser.add_argument('--use-mock', action='store_true',
+    parser.add_argument('--use-mock', action='store_true', default=argparse.SUPPRESS,
                        help='Force use of mock structure prediction')
-    parser.add_argument('--device', choices=['cuda', 'cpu'], default='cuda',
+    parser.add_argument('--device', choices=['cuda', 'cpu'], default=argparse.SUPPRESS,
                        help='Device to use (default: cuda)')
     parser.add_argument('--formats', nargs='+', choices=['npy', 'txt', 'ct'],
-                       default=['npy', 'txt'], help='Output formats (default: npy txt)')
+                       default=argparse.SUPPRESS,
+                       help='Output formats (default: npy txt ct)')
+    parser.add_argument('--model-path', default=argparse.SUPPRESS,
+                       help='Path to a verified local RNA-FM ResNet SS checkpoint')
+    return parser
 
+
+def extract_overrides(args):
+    overrides = {
+        key: value
+        for key, value in vars(args).items()
+        if key not in {'input', 'output', 'config'}
+    }
+    if 'formats' in overrides:
+        overrides['output_formats'] = overrides.pop('formats')
+    return overrides
+
+
+def main():
+    parser = add_arguments(
+        argparse.ArgumentParser(
+            description=__doc__,
+            formatter_class=argparse.RawDescriptionHelpFormatter
+        )
+    )
     args = parser.parse_args()
 
     # Load config if provided
-    config = None
+    config = {}
     if args.config:
         with open(args.config) as f:
-            config = json.load(f)
+            config = normalize_config(json.load(f), "structure")
 
-    # Override config with command line arguments
-    overrides = {
-        'threshold': args.threshold,
-        'use_mock': args.use_mock,
-        'device': args.device,
-        'output_formats': args.formats
-    }
+    overrides = extract_overrides(args)
+    if 'model_path' not in overrides:
+        default_model = get_model_path('ss')
+        if default_model:
+            overrides['model_path'] = str(default_model)
+    if 'backbone_path' not in overrides:
+        default_backbone = get_model_path('rna-fm')
+        if default_backbone:
+            overrides['backbone_path'] = str(default_backbone)
 
     # Run
     try:

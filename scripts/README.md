@@ -13,9 +13,9 @@ Clean, self-contained scripts extracted from use cases for MCP tool wrapping.
 
 | Script | Description | Repo Dependent | Config |
 |--------|-------------|----------------|--------|
-| `rna_embeddings.py` | Extract RNA sequence embeddings | Optional (fallback to mock) | `configs/rna_embeddings_config.json` |
-| `secondary_structure.py` | Predict RNA secondary structure | Optional (fallback to mock) | `configs/secondary_structure_config.json` |
-| `rna_classification.py` | Classify RNA sequences by families | Optional (fallback to mock) | `configs/rna_classification_config.json` |
+| `rna_embeddings.py` | Extract RNA sequence embeddings | Explicit `--use-mock`; real mode fails closed | `configs/rna_embeddings_config.json` |
+| `secondary_structure.py` | Predict RNA secondary structure | Explicit `--use-mock`; real mode fails closed | `configs/secondary_structure_config.json` |
+| `rna_classification.py` | Classify RNA sequences by families | Explicit `--use-mock`; real mode fails closed | `configs/rna_classification_config.json` |
 
 ## Usage
 
@@ -30,7 +30,7 @@ mamba activate ./env_py38  # or: conda activate ./env_py38
 
 #### RNA Embeddings
 ```bash
-# Basic usage (auto-fallback to mock if model unavailable)
+# Basic usage (real mode fails closed)
 python scripts/rna_embeddings.py --input examples/data/example.fasta --output results/embeddings
 
 # Force mock mode (fast, no model required)
@@ -99,7 +99,7 @@ python scripts/rna_embeddings.py --input data.fasta --output results --config my
 
 ## Fallback Behavior
 
-All scripts implement intelligent fallback behavior:
+Real mode fails closed. Use `--use-mock` explicitly for synthetic test data.
 
 1. **Try real RNA-FM model** (if PyTorch + model available)
 2. **Fallback to mock generation** (if model fails or unavailable)
@@ -121,11 +121,11 @@ pathlib (standard library)
 json (standard library)
 ```
 
-### Optional (With Fallbacks)
+### Optional Dependencies
 ```
-torch              # For real RNA-FM models (fallback: mock embeddings)
+torch              # Required for real RNA-FM embeddings
 scikit-learn       # For advanced clustering (fallback: simple k-means)
-RNA-FM repository # For real predictions (fallback: mock generation)
+RNA-FM repository # Required for real predictions; set RNAFM_REPO
 ```
 
 ## Output Formats
@@ -189,7 +189,7 @@ python scripts/rna_classification.py --input examples/data/RF00005.fasta --outpu
 Scripts include comprehensive error handling:
 
 - **Input validation**: Check file existence and format
-- **Graceful fallbacks**: Automatic fallback to mock mode if real models fail
+- **Fail-closed real mode**: Model or checkpoint failures return non-zero instead of fabricating success
 - **Clear error messages**: Helpful messages for common issues
 - **Exit codes**: 0 for success, 1 for error (CLI usage)
 
@@ -209,15 +209,15 @@ Scripts include comprehensive error handling:
 ### Common Issues
 
 1. **Import Error: No module named 'torch'**
-   - Solution: Scripts automatically fallback to mock mode
+   - Solution: Set `RNAFM_REPO` and the relevant verified checkpoint variable, or use `--use-mock` explicitly
    - Or: Install PyTorch: `mamba install pytorch`
 
 2. **RNA-FM model download fails**
    - Solution: Use `--use-mock` flag for testing
-   - Scripts automatically fallback to mock generation
+   - Real mode reports the missing checkpoint; use `--use-mock` only for workflow tests
 
 3. **scikit-learn not available**
-   - Solution: Classification script uses simple k-means fallback
+   - Solution: Classification uses the simple k-means fallback, but silhouette is not computed
    - Or: Install sklearn: `mamba install scikit-learn`
 
 4. **CUDA out of memory**
