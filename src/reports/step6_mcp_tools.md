@@ -354,8 +354,14 @@ Add to Claude config (`~/Library/Application Support/Claude/claude_desktop_confi
 ### Development and Testing
 
 ```bash
-# Test server components
-python test_mcp_tools.py
+# Full FastMCP-client integration suite
+python tests/run_integration_tests.py
+
+# Fast synchronous MCP-client smoke
+python tests/simple_sync_tests.py
+
+# Server component checks
+python tests/test_mcp_tools.py
 
 # Run server in development mode
 cd src && python server.py
@@ -391,8 +397,9 @@ npx @anthropic/mcp-inspector src/server.py
 - `src/jobs/store.py` (150+ lines) - Job persistence and status tracking
 
 ### Testing
-- `test_mcp_tools.py` (150+ lines) - Component tests
-- `test_server.py` (200+ lines) - Integration tests
+- `tests/run_integration_tests.py` - Real FastMCP client sync/async/batch integration tests
+- `tests/simple_sync_tests.py` - Real FastMCP client synchronous smoke tests
+- `tests/test_mcp_tools.py` - Component and tool-discovery checks
 
 ### Documentation
 - `reports/step6_mcp_tools.md` (this file) - Comprehensive tool documentation

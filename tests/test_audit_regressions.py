@@ -8,13 +8,16 @@ Run with:
 import argparse
 import csv
 import importlib
+import io
 import json
 import os
+import selectors
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -292,6 +295,29 @@ class ConfigTests(unittest.TestCase):
                 time.sleep(0.05)
             log = server.get_job_log.fn(submit["job_id"])["log_lines"]
             self.assertNotIn("unrecognized arguments", "\n".join(log))
+
+    def test_batch_summary_preserves_stderr_diagnostics(self):
+        import server
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            submit = server.submit_batch_rna_analysis.fn(
+                [str(ROOT / "examples/data/example.fasta")],
+                analysis_type="embeddings",
+                output_dir=str(root / "batch"),
+                use_mock=True,
+            )
+            for _ in range(200):
+                status = server.get_job_status.fn(submit["job_id"])
+                if status["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(status["status"], "completed")
+            summary = json.loads(
+                (root / "batch" / "batch_summary.json").read_text()
+            )
+            diagnostics = summary[0]["embeddings"]["diagnostics"]
+            self.assertIn("Mock mode", diagnostics)
 
     def test_async_config_path_is_restricted(self):
         import server
@@ -961,6 +987,32 @@ class JobManagerTests(unittest.TestCase):
                     output_dir=str(output_file),
                 )
 
+    def test_source_tree_output_dir_is_rejected(self):
+        from jobs.manager import JobManager
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            manager = JobManager(Path(tmp) / "jobs")
+            with self.assertRaisesRegex(ValueError, "protected project directory"):
+                manager.submit_job(
+                    str(Path(tmp) / "probe.py"),
+                    {},
+                    "source-output",
+                    output_dir=str(ROOT / "tests" / "test_output"),
+                )
+
+    def test_reports_output_dir_is_rejected(self):
+        from jobs.manager import JobManager
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            manager = JobManager(Path(tmp) / "jobs")
+            with self.assertRaisesRegex(ValueError, "protected project directory"):
+                manager.submit_job(
+                    str(Path(tmp) / "probe.py"),
+                    {},
+                    "reports-output",
+                    output_dir=str(ROOT / "reports" / "p2-output"),
+                )
+
     def test_immediate_cancel_does_not_relaunch_or_stick_running(self):
         from jobs.manager import JobManager
 
@@ -1024,6 +1076,55 @@ class JobManagerTests(unittest.TestCase):
 
 
 class McpMetricsTests(unittest.TestCase):
+    def test_sync_tools_reject_protected_output_directories(self):
+        import server
+
+        fake_embeddings = {
+            "embeddings": {},
+            "metadata": {},
+            "output_dir": None,
+        }
+        fake_structure = {
+            "predictions": {},
+            "metadata": {},
+            "output_dir": None,
+        }
+        fake_classification = {
+            "classifications": {},
+            "analysis": {},
+            "embeddings": __import__("numpy").zeros((0, 640)),
+            "metadata": {},
+            "output_dir": None,
+        }
+        protected = str(ROOT / "tests" / "p2-sync-output")
+        cases = [
+            (
+                "rna_embeddings.run_rna_embeddings",
+                fake_embeddings,
+                server.extract_rna_embeddings.fn,
+            ),
+            (
+                "secondary_structure.run_secondary_structure",
+                fake_structure,
+                server.predict_secondary_structure.fn,
+            ),
+            (
+                "rna_classification.run_rna_classification",
+                fake_classification,
+                server.classify_rna_sequences.fn,
+            ),
+        ]
+        for target, fake, tool in cases:
+            with self.subTest(tool=tool):
+                with mock.patch(target, return_value=fake):
+                    result = tool(
+                        input_file=str(ROOT / "examples/data/example.fasta"),
+                        output_file=protected,
+                        use_mock=True,
+                    )
+                self.assertEqual(result["status"], "error")
+                self.assertIn("protected project directory", result["error"])
+
     def test_sync_structure_and_classification_metrics_match_metadata(self):
         import server
 
@@ -1095,7 +1196,160 @@ class McpMetricsTests(unittest.TestCase):
         self.assertGreater(result["processing_time"], 0)
 
 
+class StdioOutputTests(unittest.TestCase):
+    def test_sync_run_functions_write_progress_only_to_stderr(self):
+        from rna_classification import run_rna_classification
+        from rna_embeddings import run_rna_embeddings
+        from secondary_structure import run_secondary_structure
+
+        calls = [
+            lambda out: run_rna_embeddings(
+                ROOT / "examples/data/example.fasta", out, use_mock=True
+            ),
+            lambda out: run_secondary_structure(
+                ROOT / "examples/data/example.fasta", out, use_mock=True
+            ),
+            lambda out: run_rna_classification(
+                ROOT / "examples/data/example.fasta",
+                out,
+                use_mock=True,
+                num_clusters=2,
+            ),
+        ]
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            for index, call in enumerate(calls):
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    call(Path(tmp) / f"run-{index}")
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertIn("Mock mode", stderr.getvalue())
+
+    def test_raw_stdio_contains_only_jsonrpc_messages(self):
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            output_root = Path(tmp) / "output"
+            env = {
+                **os.environ,
+                "RNAFM_OUTPUT_ROOTS": str(Path(tmp)),
+            }
+            process = subprocess.Popen(
+                [sys.executable, str(ROOT / "src/server.py")],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+                cwd=str(ROOT),
+                env=env,
+            )
+            selector = selectors.DefaultSelector()
+            selector.register(process.stdout, selectors.EVENT_READ)
+
+            def send(message):
+                process.stdin.write(json.dumps(message) + "\n")
+                process.stdin.flush()
+
+            def receive(timeout=10):
+                if not selector.select(timeout):
+                    self.fail("Timed out waiting for MCP response")
+                line = process.stdout.readline()
+                self.assertTrue(line, "MCP server closed stdout")
+                return line.rstrip("\n")
+
+            try:
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": {},
+                            "clientInfo": {"name": "regression", "version": "1"},
+                        },
+                    }
+                )
+                init = json.loads(receive())
+                self.assertEqual(init["id"], 1)
+
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "notifications/initialized",
+                        "params": {},
+                    }
+                )
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "extract_rna_embeddings",
+                            "arguments": {
+                                "input_file": str(ROOT / "examples/data/example.fasta"),
+                                "output_file": str(output_root),
+                                "use_mock": True,
+                            },
+                        },
+                    }
+                )
+                response = json.loads(receive())
+                self.assertEqual(response["id"], 2)
+                self.assertFalse(response["result"]["isError"])
+            finally:
+                selector.close()
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    if stream is not None:
+                        stream.close()
+
+
 class DocumentationTests(unittest.TestCase):
+    def test_example_fixtures_referenced_by_readme_exist(self):
+        fixtures = {
+            "mrna_sequences.fasta": True,
+            "5utr_sequences.fasta": False,
+            "3utr_sequences.fasta": False,
+        }
+        for filename, require_codon_length in fixtures.items():
+            path = ROOT / "examples/data" / filename
+            self.assertTrue(path.is_file(), path)
+            records = [
+                line.strip()
+                for line in path.read_text().splitlines()
+                if line.strip() and not line.startswith(">")
+            ]
+            self.assertGreaterEqual(len(records), 2, path)
+            for sequence in records:
+                self.assertRegex(sequence, r"^[ACGU]+$")
+                if require_codon_length:
+                    self.assertGreaterEqual(len(sequence), 21, sequence)
+                    self.assertEqual(len(sequence) % 3, 0, sequence)
+                else:
+                    self.assertGreater(len(sequence), 10, sequence)
+
+    def test_integration_runner_uses_real_mcp_client(self):
+        for relative in (
+            "tests/run_integration_tests.py",
+            "tests/simple_sync_tests.py",
+            "tests/test_mcp_tools.py",
+        ):
+            text = (ROOT / relative).read_text()
+            self.assertIn("Client", text, relative)
+            self.assertNotIn("eval(", text, relative)
+            self.assertNotIn("get_tools", text, relative)
+            self.assertNotIn("mcp._tools", text, relative)
+        self.assertNotIn(
+            "from src.server import {",
+            (ROOT / "tests/run_integration_tests.py").read_text(),
+        )
+
     def test_readme_has_no_machine_specific_paths_and_correct_tool_count(self):
         text = (ROOT / "README.md").read_text()
         self.assertNotIn("/home/xux/", text)

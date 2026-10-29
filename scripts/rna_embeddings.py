@@ -44,6 +44,7 @@ from lib.utils import (
     get_model_path,
     load_config_file,
     require_model_path,
+    eprint,
 )
 
 # ==============================================================================
@@ -129,7 +130,7 @@ def extract_real_embeddings(sequences: List[Tuple[str, str]],
     """
     # Check PyTorch availability
     if not TORCH_AVAILABLE:
-        print("PyTorch not available. Cannot extract real embeddings.")
+        eprint("PyTorch not available. Cannot extract real embeddings.")
         return None
 
     # Lazy import RNA-FM
@@ -141,11 +142,11 @@ def extract_real_embeddings(sequences: List[Tuple[str, str]],
         resolved_model_path = require_model_path(model_type, model_path)
         # Load the appropriate model
         if model_type == "mrna-fm":
-            print("Loading mRNA-FM model...")
+            eprint("Loading mRNA-FM model...")
             model, alphabet = fm.pretrained.mrna_fm_t12(resolved_model_path)
-            print("Note: mRNA-FM requires sequences with length divisible by 3 (codons)")
+            eprint("Note: mRNA-FM requires sequences with length divisible by 3 (codons)")
         else:
-            print("Loading RNA-FM model...")
+            eprint("Loading RNA-FM model...")
             model, alphabet = fm.pretrained.rna_fm_t12(resolved_model_path)
 
         batch_converter = alphabet.get_batch_converter()
@@ -157,10 +158,10 @@ def extract_real_embeddings(sequences: List[Tuple[str, str]],
         elif device == "cpu":
             model = model.cpu()
 
-        print(f"Model loaded successfully on {device}")
+        eprint(f"Model loaded successfully on {device}")
 
     except Exception as e:
-        print(f"Error loading RNA-FM model: {e}")
+        eprint(f"Error loading RNA-FM model: {e}")
         return None
 
     # Extract embeddings
@@ -194,13 +195,13 @@ def extract_real_embeddings(sequences: List[Tuple[str, str]],
                 seq_embedding = batch_embeddings[j, 1:seq_len+1].cpu().numpy()
                 embeddings[seq_name] = seq_embedding
 
-            print(
+            eprint(
                 f"Processed batch {i//effective_batch_size + 1}/"
                 f"{(len(sequences)-1)//effective_batch_size + 1}"
             )
 
     except Exception as e:
-        print(f"Error during embedding extraction: {e}")
+        eprint(f"Error during embedding extraction: {e}")
         return None
 
     return embeddings
@@ -242,24 +243,24 @@ def run_rna_embeddings(
     if not input_file.exists():
         raise FileNotFoundError(f"Input file not found: {input_file}")
 
-    print(f"RNA-FM Embedding Extraction")
-    print(f"===========================")
-    print(f"Input: {input_file}")
-    print(f"Model: {config['model_type']}")
-    print(f"Mock mode: {config['use_mock']}")
-    print()
+    eprint(f"RNA-FM Embedding Extraction")
+    eprint(f"===========================")
+    eprint(f"Input: {input_file}")
+    eprint(f"Model: {config['model_type']}")
+    eprint(f"Mock mode: {config['use_mock']}")
+    eprint()
 
     # Load sequences
     sequences = load_fasta(input_file)
-    print(f"Loaded {len(sequences)} sequences")
+    eprint(f"Loaded {len(sequences)} sequences")
 
     # Extract embeddings
     if config['use_mock']:
-        print("Using mock embedding generation...")
+        eprint("Using mock embedding generation...")
         embeddings = generate_mock_embeddings(sequences, config['embedding_dim'])
         embedding_type = "Mock"
     else:
-        print("Attempting real embedding extraction...")
+        eprint("Attempting real embedding extraction...")
         embeddings = extract_real_embeddings(
             sequences,
             config['model_type'],
@@ -290,7 +291,7 @@ def run_rna_embeddings(
         for seq_name, embedding in embeddings.items():
             embedding_file = output_dir / f"{unique_safe_name(seq_name, used_names)}_embeddings.npy"
             np.save(embedding_file, embedding)
-            print(f"Saved embeddings for {seq_name}: {embedding.shape} -> {embedding_file}")
+            eprint(f"Saved embeddings for {seq_name}: {embedding.shape} -> {embedding_file}")
 
         # Save summary
         stats = sequence_stats(sequences)
@@ -312,7 +313,7 @@ def run_rna_embeddings(
             metadata,
             sequences
         )
-        print(f"Summary saved to {summary_file}")
+        eprint(f"Summary saved to {summary_file}")
 
     return {
         "embeddings": embeddings,
@@ -394,17 +395,17 @@ def main():
             **overrides
         )
 
-        print(f"\n✅ Success!")
-        print(f"Processed {result['metadata']['num_sequences']} sequences")
+        eprint(f"\n✅ Success!")
+        eprint(f"Processed {result['metadata']['num_sequences']} sequences")
         if result['output_dir']:
-            print(f"Results saved to: {result['output_dir']}")
+            eprint(f"Results saved to: {result['output_dir']}")
         else:
-            print("Results returned (no output directory specified)")
+            eprint("Results returned (no output directory specified)")
 
         return 0
 
     except Exception as e:
-        print(f"\n❌ Error: {e}")
+        eprint(f"\n❌ Error: {e}")
         return 1
 
 

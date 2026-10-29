@@ -53,6 +53,7 @@ from lib.utils import (
     get_model_path,
     load_config_file,
     require_model_path,
+    eprint,
 )
 
 # ==============================================================================
@@ -165,7 +166,7 @@ def extract_embeddings_for_classification(sequences: List[Tuple[str, str]],
         try:
             resolved_model_path = require_model_path("rna-fm", model_path)
             # Load RNA-FM model
-            print("Loading RNA-FM model...")
+            eprint("Loading RNA-FM model...")
             model, alphabet = fm.pretrained.rna_fm_t12(resolved_model_path)
             batch_converter = alphabet.get_batch_converter()
             model.eval()
@@ -236,7 +237,7 @@ def perform_clustering(embeddings: np.ndarray,
 
     else:
         # Use simple implementation
-        print("scikit-learn unavailable, using simple clustering...")
+        eprint("scikit-learn unavailable, using simple clustering...")
         cluster_labels = simple_kmeans(embeddings_reduced, num_clusters)
         silhouette = -1.0  # Cannot compute without sklearn
 
@@ -340,32 +341,32 @@ def run_rna_classification(
     if not input_file.exists():
         raise FileNotFoundError(f"Input file not found: {input_file}")
 
-    print(f"RNA Family Classification")
-    print(f"========================")
-    print(f"Input: {input_file}")
-    print(f"Number of clusters: {config['num_clusters']}")
-    print(f"Mock mode: {config['use_mock']}")
-    print()
+    eprint(f"RNA Family Classification")
+    eprint(f"========================")
+    eprint(f"Input: {input_file}")
+    eprint(f"Number of clusters: {config['num_clusters']}")
+    eprint(f"Mock mode: {config['use_mock']}")
+    eprint()
 
     # Load sequences
     sequences = load_fasta(input_file)
-    print(f"Loaded {len(sequences)} sequences")
+    eprint(f"Loaded {len(sequences)} sequences")
 
     if len(sequences) < config['num_clusters']:
         raise ValueError(f"Cannot create {config['num_clusters']} clusters from {len(sequences)} sequences")
 
     # Extract embeddings
-    print("Extracting embeddings...")
+    eprint("Extracting embeddings...")
     embeddings = extract_embeddings_for_classification(
         sequences,
         config['use_mock'],
         config['device'],
         config.get('model_path')
     )
-    print(f"Extracted embeddings: {embeddings.shape}")
+    eprint(f"Extracted embeddings: {embeddings.shape}")
 
     # Perform clustering
-    print("Performing clustering...")
+    eprint("Performing clustering...")
     cluster_results = perform_clustering(
         embeddings,
         config['num_clusters'],
@@ -373,7 +374,7 @@ def run_rna_classification(
     )
 
     # Analyze clusters
-    print("Analyzing clusters...")
+    eprint("Analyzing clusters...")
     analysis = analyze_clusters(sequences, cluster_results)
 
     # Create classification results
@@ -409,12 +410,12 @@ def run_rna_classification(
             json.dump(analysis, f, indent=2)
 
         # Print cluster summary
-        print("\nCluster Summary:")
+        eprint("\nCluster Summary:")
         for cluster_id in sorted(
             int(key.rsplit("_", 1)[-1]) for key in analysis["cluster_info"]
         ):
             cluster_info = analysis["cluster_info"][f"cluster_{cluster_id}"]
-            print(f"  Cluster {cluster_id}: {cluster_info['size']} sequences, "
+            eprint(f"  Cluster {cluster_id}: {cluster_info['size']} sequences, "
                   f"avg_length={cluster_info['avg_length']:.1f}, "
                   f"GC%={cluster_info['gc_content']:.1f}")
 
@@ -441,7 +442,7 @@ def run_rna_classification(
             metadata,
             sequences
         )
-        print(f"Summary saved to {summary_file}")
+        eprint(f"Summary saved to {summary_file}")
 
     return {
         "classifications": classifications,
@@ -507,7 +508,7 @@ def main():
 
     # Check for scikit-learn
     if not SKLEARN_AVAILABLE:
-        print("Warning: scikit-learn not available. Using simple clustering implementation.")
+        eprint("Warning: scikit-learn not available. Using simple clustering implementation.")
 
     # Load config if provided
     config = {}
@@ -529,19 +530,19 @@ def main():
             **overrides
         )
 
-        print(f"\n✅ Success!")
-        print(f"Classified {result['metadata']['num_sequences']} sequences into {result['metadata']['num_clusters']} clusters")
+        eprint(f"\n✅ Success!")
+        eprint(f"Classified {result['metadata']['num_sequences']} sequences into {result['metadata']['num_clusters']} clusters")
         if result['metadata']['silhouette_score'] > 0:
-            print(f"Silhouette score: {result['metadata']['silhouette_score']:.3f}")
+            eprint(f"Silhouette score: {result['metadata']['silhouette_score']:.3f}")
         if result['output_dir']:
-            print(f"Results saved to: {result['output_dir']}")
+            eprint(f"Results saved to: {result['output_dir']}")
         else:
-            print("Results returned (no output directory specified)")
+            eprint("Results returned (no output directory specified)")
 
         return 0
 
     except Exception as e:
-        print(f"\n❌ Error: {e}")
+        eprint(f"\n❌ Error: {e}")
         return 1
 
 

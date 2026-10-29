@@ -44,6 +44,7 @@ from lib.utils import (
     get_model_path,
     load_config_file,
     require_model_path,
+    eprint,
 )
 
 # ==============================================================================
@@ -173,7 +174,7 @@ def predict_real_secondary_structure(sequences: List[Tuple[str, str]],
     """
     # Check PyTorch availability
     if not TORCH_AVAILABLE:
-        print("PyTorch not available. Cannot predict real secondary structure.")
+        eprint("PyTorch not available. Cannot predict real secondary structure.")
         return None
 
     # Lazy import RNA-FM
@@ -183,7 +184,7 @@ def predict_real_secondary_structure(sequences: List[Tuple[str, str]],
 
     try:
         # Load RNA-FM model with secondary structure predictor
-        print("Loading RNA-FM model with secondary structure predictor...")
+        eprint("Loading RNA-FM model with secondary structure predictor...")
         backbone_path = require_model_path("rna-fm", backbone_path)
         model_path = require_model_path("ss", model_path)
         patched_loaders = []
@@ -224,11 +225,11 @@ def predict_real_secondary_structure(sequences: List[Tuple[str, str]],
         elif device == "cpu":
             model = model.cpu()
 
-        print(f"Model loaded successfully on {device}")
+        eprint(f"Model loaded successfully on {device}")
 
     except Exception as e:
-        print(f"Error loading RNA-FM model: {e}")
-        print("Note: This requires the pre-trained weights for secondary structure prediction")
+        eprint(f"Error loading RNA-FM model: {e}")
+        eprint("Note: This requires the pre-trained weights for secondary structure prediction")
         return None
 
     # Predict structures
@@ -260,10 +261,10 @@ def predict_real_secondary_structure(sequences: List[Tuple[str, str]],
                 "prediction_type": "RNA-FM"
             }
 
-            print(f"Predicted structure for {seq_name}: {len(pairs)} base pairs")
+            eprint(f"Predicted structure for {seq_name}: {len(pairs)} base pairs")
 
     except Exception as e:
-        print(f"Error during structure prediction: {e}")
+        eprint(f"Error during structure prediction: {e}")
         return None
 
     return predictions
@@ -369,24 +370,24 @@ def run_secondary_structure(
     if not input_file.exists():
         raise FileNotFoundError(f"Input file not found: {input_file}")
 
-    print(f"RNA Secondary Structure Prediction")
-    print(f"==================================")
-    print(f"Input: {input_file}")
-    print(f"Threshold: {config['threshold']}")
-    print(f"Mock mode: {config['use_mock']}")
-    print()
+    eprint(f"RNA Secondary Structure Prediction")
+    eprint(f"==================================")
+    eprint(f"Input: {input_file}")
+    eprint(f"Threshold: {config['threshold']}")
+    eprint(f"Mock mode: {config['use_mock']}")
+    eprint()
 
     # Load sequences
     sequences = load_fasta(input_file)
-    print(f"Loaded {len(sequences)} sequences")
+    eprint(f"Loaded {len(sequences)} sequences")
 
     # Predict secondary structures
     if config['use_mock']:
-        print("Using mock structure prediction...")
+        eprint("Using mock structure prediction...")
         predictions = generate_mock_structure_predictions(sequences, config['threshold'])
         prediction_type = "Mock"
     else:
-        print("Attempting real structure prediction...")
+        eprint("Attempting real structure prediction...")
         predictions = predict_real_secondary_structure(
             sequences,
             config['threshold'],
@@ -421,7 +422,7 @@ def run_secondary_structure(
 
         # Print saved files summary
         for fmt, files in saved_files.items():
-            print(f"Saved {len(files)} {fmt.upper()} files")
+            eprint(f"Saved {len(files)} {fmt.upper()} files")
 
         # Save summary
         stats = sequence_stats(sequences)
@@ -450,7 +451,7 @@ def run_secondary_structure(
             metadata,
             sequences
         )
-        print(f"Summary saved to {summary_file}")
+        eprint(f"Summary saved to {summary_file}")
 
     return {
         "predictions": predictions,
@@ -537,18 +538,18 @@ def main():
             **overrides
         )
 
-        print(f"\n✅ Success!")
-        print(f"Processed {result['metadata']['num_sequences']} sequences")
-        print(f"Predicted {result['metadata']['total_base_pairs']} total base pairs")
+        eprint(f"\n✅ Success!")
+        eprint(f"Processed {result['metadata']['num_sequences']} sequences")
+        eprint(f"Predicted {result['metadata']['total_base_pairs']} total base pairs")
         if result['output_dir']:
-            print(f"Results saved to: {result['output_dir']}")
+            eprint(f"Results saved to: {result['output_dir']}")
         else:
-            print("Results returned (no output directory specified)")
+            eprint("Results returned (no output directory specified)")
 
         return 0
 
     except Exception as e:
-        print(f"\n❌ Error: {e}")
+        eprint(f"\n❌ Error: {e}")
         return 1
 
 

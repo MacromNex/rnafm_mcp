@@ -15,6 +15,46 @@ from loguru import logger
 from .store import JobStore, JobStatus
 
 
+def validate_output_dir(output_dir: str) -> Path:
+    """Validate a caller-provided output directory for all tool paths."""
+    if not str(output_dir).strip():
+        raise ValueError("Output directory must not be blank")
+    candidate = Path(output_dir).expanduser().resolve()
+    project_root = Path(__file__).resolve().parents[2]
+    roots = [project_root]
+    configured = os.environ.get("RNAFM_OUTPUT_ROOTS")
+    if configured:
+        roots.extend(
+            Path(item).expanduser().resolve()
+            for item in configured.split(os.pathsep)
+            if item
+        )
+    if not any(root == candidate or root in candidate.parents for root in roots):
+        raise ValueError(f"Output directory is outside allowed roots: {candidate}")
+    if candidate == project_root:
+        raise ValueError("Output directory must not be the project root")
+    protected_dirs = {
+        project_root / ".git",
+        project_root / "configs",
+        project_root / "examples",
+        project_root / "patches",
+        project_root / "reports",
+        project_root / "scripts",
+        project_root / "src",
+        project_root / "tests",
+    }
+    if any(
+        protected == candidate or protected in candidate.parents
+        for protected in protected_dirs
+    ):
+        raise ValueError(
+            f"Output directory is under a protected project directory: {candidate}"
+        )
+    if candidate.exists() and not candidate.is_dir():
+        raise ValueError(f"Output path is not a directory: {candidate}")
+    return candidate
+
+
 class JobManager:
     """Manages asynchronous job execution for RNA-FM tasks."""
 
@@ -126,25 +166,7 @@ class JobManager:
         thread.start()
 
     def _validate_output_dir(self, output_dir: str) -> Path:
-        if not str(output_dir).strip():
-            raise ValueError("Output directory must not be blank")
-        candidate = Path(output_dir).expanduser().resolve()
-        project_root = Path(__file__).resolve().parents[2]
-        roots = [project_root]
-        configured = os.environ.get("RNAFM_OUTPUT_ROOTS")
-        if configured:
-            roots.extend(
-                Path(item).expanduser().resolve()
-                for item in configured.split(os.pathsep)
-                if item
-            )
-        if not any(root == candidate or root in candidate.parents for root in roots):
-            raise ValueError(f"Output directory is outside allowed roots: {candidate}")
-        if candidate == project_root:
-            raise ValueError("Output directory must not be the project root")
-        if candidate.exists() and not candidate.is_dir():
-            raise ValueError(f"Output path is not a directory: {candidate}")
-        return candidate
+        return validate_output_dir(output_dir)
 
     def _execute_job(
         self, job_id: str, script_path: str, args: Dict, job_dir: Path,

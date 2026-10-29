@@ -28,7 +28,7 @@ SCRIPTS_DIR = MCP_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(SCRIPTS_DIR))
 
-from jobs.manager import job_manager
+from jobs.manager import job_manager, validate_output_dir
 from loguru import logger
 
 # Create MCP server
@@ -157,6 +157,8 @@ def extract_rna_embeddings(
     started = time.perf_counter()
     from rna_embeddings import run_rna_embeddings
     try:
+        if output_file:
+            validate_output_dir(output_file)
         options = {
             "input_file": input_file,
             "output_file": output_file,
@@ -283,6 +285,8 @@ def predict_secondary_structure(
     started = time.perf_counter()
     from secondary_structure import run_secondary_structure
     try:
+        if output_file:
+            validate_output_dir(output_file)
         options = {
             "input_file": input_file,
             "output_file": output_file,
@@ -411,6 +415,8 @@ def classify_rna_sequences(
     started = time.perf_counter()
     from rna_classification import run_rna_classification
     try:
+        if output_file:
+            validate_output_dir(output_file)
         options = {
             "input_file": input_file,
             "output_file": output_file,
@@ -564,7 +570,11 @@ def run_script(script_name, input_file, output_dir, use_mock=True):
 
         print(f"Running: {' '.join(cmd)}")
         result = subprocess.run(cmd, capture_output=True, text=True, check=True)
-        return {"status": "success", "output": result.stdout}
+        return {
+            "status": "success",
+            "output": result.stdout,
+            "diagnostics": result.stderr,
+        }
 
     except subprocess.CalledProcessError as e:
         return {"status": "error", "error": str(e), "stderr": e.stderr}

@@ -11,6 +11,12 @@ import os
 import json
 
 
+def eprint(*args, **kwargs) -> None:
+    """Write progress and diagnostics without polluting stdio transports."""
+    kwargs["file"] = sys.stderr
+    print(*args, **kwargs)
+
+
 CONFIG_SECTIONS = {
     "embeddings": {
         "model_type": ("model", "type"),
@@ -104,9 +110,9 @@ def lazy_import_fm():
         import fm
         return fm
     except ImportError as e:
-        print(f"Error importing RNA-FM: {e}")
-        print(f"Please ensure RNA-FM repo is at: {repo_path}")
-        print(f"And you're using the correct environment: mamba activate ./env_py38")
+        eprint(f"Error importing RNA-FM: {e}")
+        eprint(f"Please ensure RNA-FM repo is at: {repo_path}")
+        eprint(f"And you're using the correct environment: mamba activate ./env_py38")
         return None
 
 

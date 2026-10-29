@@ -61,6 +61,9 @@ python use_case_5_utr_function.py --input data/example.fasta --type 3UTR --outpu
 
 ### Basic Test Data
 - `data/example.fasta` - Small set of RNA sequences for quick testing
+- `data/mrna_sequences.fasta` - Two short coding sequences whose lengths are divisible by three
+- `data/5utr_sequences.fasta` - Two short 5' UTR examples
+- `data/3utr_sequences.fasta` - Two short 3' UTR examples
 
 ### RNA Family Data
 - `data/RF00001.fasta` - 5S ribosomal RNA sequences

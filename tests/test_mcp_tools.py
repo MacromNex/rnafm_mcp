@@ -4,10 +4,21 @@ Simple test to verify MCP server tools are properly defined
 """
 
 import sys
+import asyncio
 from pathlib import Path
 
 # Add src to path
 sys.path.insert(0, 'src')
+
+
+async def _list_tool_names():
+    from fastmcp import Client
+    from server import mcp
+
+    async with Client(mcp) as client:
+        tools = await client.list_tools()
+        return sorted(tool.name for tool in tools)
+
 
 def test_server_import():
     """Test that the server can be imported and tools are defined"""
@@ -17,19 +28,7 @@ def test_server_import():
         from server import mcp
         print("✅ Server imported successfully")
 
-        # Get available tools
-        tools = []
-        if hasattr(mcp, '_tools'):
-            tools = list(mcp._tools.keys())
-        elif hasattr(mcp, 'tools'):
-            tools = list(mcp.tools.keys())
-        else:
-            # Try to inspect the FastMCP object
-            for attr_name in dir(mcp):
-                attr = getattr(mcp, attr_name)
-                if hasattr(attr, '__dict__') and 'tools' in str(attr.__dict__):
-                    tools = list(attr.__dict__.get('tools', {}).keys())
-                    break
+        tools = asyncio.run(_list_tool_names())
 
         if tools:
             print(f"✅ Found {len(tools)} tools:")

@@ -452,6 +452,9 @@ The `examples/data/` directory contains sample data for testing:
 | File | Description | Sequences | Use With |
 |------|-------------|-----------|----------|
 | `example.fasta` | Basic RNA sequences for testing | 3 | All tools |
+| `mrna_sequences.fasta` | Short coding sequences with lengths divisible by three | 2 | mRNA embeddings and features |
+| `5utr_sequences.fasta` | Short 5' UTR examples | 2 | 5' UTR analysis |
+| `3utr_sequences.fasta` | Short 3' UTR examples | 2 | 3' UTR analysis |
 | `RF00001.fasta` | 5S ribosomal RNA family | Many | Structure prediction, classification |
 | `RF00005.fasta` | tRNA family sequences | 954 | Classification, embeddings |
 | `RF00010.fasta` | RNase P RNA sequences | Many | Structure prediction |
@@ -603,6 +606,9 @@ mamba activate ./env
 
 # Run audit regressions
 PYTHONPATH=scripts:src:examples python -m unittest discover -s tests -p 'test_audit_regressions.py' -v
+
+# Run the real FastMCP client integration suite
+python tests/run_integration_tests.py
 ```
 
 ### Starting Dev Server

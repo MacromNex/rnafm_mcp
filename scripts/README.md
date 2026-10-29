@@ -8,6 +8,7 @@ Clean, self-contained scripts extracted from use cases for MCP tool wrapping.
 2. **Self-Contained**: Functions inlined where possible
 3. **Configurable**: Parameters in config files, not hardcoded
 4. **MCP-Ready**: Each script has a main function ready for MCP wrapping
+5. **Stdio-Safe**: Progress and diagnostics go to stderr; stdout stays clean for MCP transports
 
 ## Scripts
 
