@@ -31,6 +31,7 @@ class JobManager:
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self.store = JobStore(self.jobs_dir)
         self._running_processes: Dict[str, subprocess.Popen] = {}
+        self._cancelled_jobs = set()
 
         logger.info(f"JobManager initialized with jobs_dir: {self.jobs_dir}")
 
@@ -186,10 +187,16 @@ class JobManager:
                 # Wait for completion
                 return_code = process.wait()
 
+            if job_id in self._cancelled_jobs:
+                return
+
             current = self.store.load_metadata(job_id)
             if current is not None:
                 metadata = current
-            if metadata.get("status") == JobStatus.CANCELLED.value:
+            if (
+                job_id in self._cancelled_jobs
+                or metadata.get("status") == JobStatus.CANCELLED.value
+            ):
                 return
 
             if return_code == 0:
@@ -207,6 +214,9 @@ class JobManager:
             logger.error(f"Job {job_id} failed: {e}")
 
         finally:
+            if job_id in self._cancelled_jobs:
+                self._running_processes.pop(job_id, None)
+                return
             latest = self.store.load_metadata(job_id) or metadata
             latest["output_directory"] = str(output_path)
             latest["requested_output_dir"] = (
@@ -354,6 +364,7 @@ class JobManager:
         if job_id in self._running_processes:
             try:
                 process = self._running_processes[job_id]
+                self._cancelled_jobs.add(job_id)
                 if os.name == "posix":
                     os.killpg(os.getpgid(process.pid), signal.SIGTERM)
                 else:
@@ -391,6 +402,7 @@ class JobManager:
             if current_status in [JobStatus.COMPLETED.value, JobStatus.FAILED.value, JobStatus.CANCELLED.value]:
                 return {"status": "error", "error": f"Job {job_id} is already {current_status}"}
             if current_status in [JobStatus.PENDING.value, JobStatus.RUNNING.value]:
+                self._cancelled_jobs.add(job_id)
                 metadata["status"] = JobStatus.CANCELLED.value
                 metadata["completed_at"] = datetime.now().isoformat()
                 metadata["error"] = "Cancelled after server restart; no live process was owned by this server"

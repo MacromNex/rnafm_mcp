@@ -14,7 +14,6 @@ Environment: ./env_py38 (Python 3.8 with PyTorch and RNA-FM dependencies)
 import argparse
 import os
 import sys
-import re
 import numpy as np
 from pathlib import Path
 
@@ -29,11 +28,7 @@ REPO_ROOT = Path(os.environ.get("RNAFM_REPO", PROJECT_ROOT / "repo" / "RNA-FM"))
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 sys.path.insert(0, str(REPO_ROOT))
 from lib.utils import require_model_path
-
-
-def safe_name(name: str) -> str:
-    base = Path(str(name)).name
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._-") or "sequence"
+from lib.io import unique_safe_name
 
 def predict_secondary_structure(input_fasta, output_dir, threshold=0.5):
     """
@@ -112,6 +107,7 @@ def predict_secondary_structure(input_fasta, output_dir, threshold=0.5):
     # Process each sequence
     os.makedirs(output_dir, exist_ok=True)
 
+    used_names = set()
     for seq_name, seq_str in data:
         print(f"Processing {seq_name} (length: {len(seq_str)})")
 
@@ -135,7 +131,7 @@ def predict_secondary_structure(input_fasta, output_dir, threshold=0.5):
         print(f"Secondary structure probability matrix shape: {ss_prob_map.shape}")
 
         # Save probability matrix
-        safe = safe_name(seq_name)
+        safe = unique_safe_name(seq_name, used_names)
         prob_matrix_file = os.path.join(output_dir, f"{safe}_prob_matrix.npy")
         np.save(prob_matrix_file, ss_prob_map)
 
@@ -195,6 +191,7 @@ def predict_dot_bracket(prob_matrix, threshold=0.5):
 
     # Find base pairs above threshold
     pairs = []
+    used_positions = set()
     for i in range(seq_len):
         for j in range(i + 1, seq_len):
             if prob_matrix[i, j] > threshold:
@@ -202,14 +199,17 @@ def predict_dot_bracket(prob_matrix, threshold=0.5):
 
     # Sort by probability and select non-conflicting pairs
     pairs.sort(key=lambda x: x[2], reverse=True)
-    used_positions = set()
-
+    selected = []
     for i, j, prob in pairs:
-        if i not in used_positions and j not in used_positions:
-            structure[i] = '('
-            structure[j] = ')'
-            used_positions.add(i)
-            used_positions.add(j)
+        if i in used_positions or j in used_positions:
+            continue
+        if any((i < a < j < b) or (a < i < b < j) for a, b in selected):
+            continue
+        structure[i] = '('
+        structure[j] = ')'
+        used_positions.add(i)
+        used_positions.add(j)
+        selected.append((i, j))
 
     return ''.join(structure)
 

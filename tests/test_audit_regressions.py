@@ -181,6 +181,12 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_config_file(path, "embeddings")
 
+    def test_model_path_cannot_select_arbitrary_system_file(self):
+        from lib.utils import require_model_path
+
+        with self.assertRaises(ValueError):
+            require_model_path("rna-fm", "/etc/passwd")
+
     def test_mcp_sync_tools_apply_config_file_before_defaults(self):
         import server
 
@@ -452,6 +458,25 @@ class ArtifactTests(unittest.TestCase):
             paired = [(i + 1, p) for i, p in enumerate(partners) if p]
             for position, partner in paired:
                 self.assertEqual(partners[partner - 1], position)
+
+    def test_example_structure_rejects_crossing_pairs(self):
+        import numpy as np
+        import use_case_2_secondary_structure as example
+
+        probabilities = np.zeros((9, 9))
+        probabilities[0, 5] = probabilities[5, 0] = 0.9
+        probabilities[1, 6] = probabilities[6, 1] = 0.9
+        structure = example.predict_dot_bracket(probabilities, 0.5)
+        pairs = []
+        stack = []
+        for index, symbol in enumerate(structure):
+            if symbol == "(":
+                stack.append(index)
+            elif symbol == ")":
+                pairs.append((stack.pop(), index))
+        self.assertFalse(
+            any(a < c < b < d or c < a < d < b for a, b in pairs for c, d in pairs)
+        )
 
     def test_ct_final_column_is_always_one(self):
         import secondary_structure
@@ -783,6 +808,24 @@ class JobManagerTests(unittest.TestCase):
             self.assertFalse(marker.exists())
             self.assertEqual(manager.get_job_status(submit["job_id"])["status"], "cancelled")
 
+    def test_cancelled_status_survives_zero_exit_after_signal(self):
+        from jobs.manager import JobManager
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            script = root / "graceful.py"
+            script.write_text(
+                "import signal,sys,time\n"
+                "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+                "time.sleep(3)\n"
+            )
+            manager = JobManager(root / "jobs")
+            submit = manager.submit_job(str(script), {}, "graceful")
+            time.sleep(0.15)
+            self.assertEqual(manager.cancel_job(submit["job_id"])["status"], "success")
+            time.sleep(0.5)
+            self.assertEqual(manager.get_job_status(submit["job_id"])["status"], "cancelled")
+
     def test_output_dir_is_honored(self):
         from jobs.manager import JobManager
 
@@ -867,6 +910,26 @@ class McpMetricsTests(unittest.TestCase):
                 result["metadata"]["silhouette_score"],
             )
 
+    def test_cluster_count_uses_actual_analysis_count(self):
+        import server
+
+        fake_result = {
+            "metadata": {"num_sequences": 3, "num_clusters": 3, "silhouette_score": 0.1},
+            "analysis": {
+                "num_clusters": 2,
+                "cluster_info": {"cluster_0": {"size": 2}, "cluster_1": {"size": 1}},
+            },
+            "output_dir": None,
+        }
+        with mock.patch("rna_classification.run_rna_classification", return_value=fake_result):
+            result = server.classify_rna_sequences.fn(
+                input_file=str(ROOT / "examples/data/example.fasta"),
+                num_clusters=3,
+                use_mock=True,
+            )
+        self.assertEqual(result["num_clusters"], 2)
+        self.assertEqual(result["cluster_sizes"], [2, 1])
+
 
 class DocumentationTests(unittest.TestCase):
     def test_readme_has_no_machine_specific_paths_and_correct_tool_count(self):
@@ -916,6 +979,14 @@ class DocumentationTests(unittest.TestCase):
             if path.name == "use_case_1_rna_embeddings_mock.py":
                 continue
             self.assertIn("require_model_path", text, path.name)
+
+    def test_examples_use_collision_safe_output_names(self):
+        for filename in (
+            "use_case_1_rna_embeddings.py",
+            "use_case_2_secondary_structure.py",
+        ):
+            text = (ROOT / "examples" / filename).read_text()
+            self.assertIn("unique_safe_name", text, filename)
 
 
 if __name__ == "__main__":

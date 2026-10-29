@@ -419,7 +419,9 @@ def classify_rna_sequences(
         return {
             "status": "success",
             "num_sequences": metadata.get('num_sequences', 0),
-            "num_clusters": metadata.get('num_clusters', num_clusters),
+            "num_clusters": analysis.get(
+                'num_clusters', metadata.get('num_clusters', num_clusters)
+            ),
             "cluster_sizes": [
                 info["size"]
                 for _, info in sorted(

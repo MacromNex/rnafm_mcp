@@ -72,7 +72,22 @@ def require_model_path(model_type: str, explicit: Optional[Union[str, Path]] = N
     candidate = Path(explicit).expanduser() if explicit else get_model_path(model_type)
     if candidate is None or not candidate.is_file():
         raise RuntimeError(f"No existing local checkpoint configured for {model_type}")
-    return str(candidate.resolve())
+    candidate = candidate.resolve()
+    roots = [get_script_root().resolve()]
+    configured_roots = os.environ.get("RNAFM_MODEL_ROOTS")
+    if configured_roots:
+        roots.extend(
+            Path(item).expanduser().resolve()
+            for item in configured_roots.split(os.pathsep)
+            if item
+        )
+    for env_name in ("RNAFM_MODEL", "RNAFM_MRNA_MODEL", "RNAFM_SS_MODEL"):
+        value = os.environ.get(env_name)
+        if value:
+            roots.append(Path(value).expanduser().resolve().parent)
+    if not any(root == candidate or root in candidate.parents for root in roots):
+        raise ValueError(f"Model path is outside allowed roots: {candidate}")
+    return str(candidate)
 
 
 def lazy_import_fm():

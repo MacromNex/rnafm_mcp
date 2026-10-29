@@ -14,7 +14,6 @@ Environment: ./env_py38 (Python 3.8 with PyTorch and RNA-FM dependencies)
 import argparse
 import os
 import sys
-import re
 import torch
 from pathlib import Path
 
@@ -24,11 +23,7 @@ REPO_ROOT = Path(os.environ.get("RNAFM_REPO", PROJECT_ROOT / "repo" / "RNA-FM"))
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 sys.path.insert(0, str(REPO_ROOT))
 from lib.utils import require_model_path
-
-
-def safe_name(name: str) -> str:
-    base = Path(str(name)).name
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._-") or "sequence"
+from lib.io import unique_safe_name
 
 def extract_embeddings(input_fasta, output_dir, model_type="rna-fm", use_mRNA=False):
     """
@@ -117,9 +112,12 @@ def extract_embeddings(input_fasta, output_dir, model_type="rna-fm", use_mRNA=Fa
     import numpy as np
     embeddings_np = embeddings.numpy()
 
+    used_names = set()
     for i, (seq_name, seq_str) in enumerate(zip(batch_labels, batch_strs)):
         seq_embeddings = embeddings_np[i, 1:len(seq_str)+1]  # Remove BOS/EOS tokens
-        output_file = os.path.join(output_dir, f"{safe_name(seq_name)}_embeddings.npy")
+        output_file = os.path.join(
+            output_dir, f"{unique_safe_name(seq_name, used_names)}_embeddings.npy"
+        )
         np.save(output_file, seq_embeddings)
         print(f"Saved embeddings for {seq_name}: {seq_embeddings.shape} -> {output_file}")
 

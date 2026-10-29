@@ -3,6 +3,8 @@
 from enum import Enum
 from typing import Dict, Any, Optional
 import json
+import os
+import uuid
 from pathlib import Path
 from datetime import datetime
 import re
@@ -46,8 +48,12 @@ class JobStore:
         job_dir.mkdir(parents=True, exist_ok=True)
 
         meta_file = job_dir / "metadata.json"
-        with open(meta_file, 'w') as f:
+        temporary = meta_file.with_name(f"{meta_file.name}.{uuid.uuid4().hex}.tmp")
+        with open(temporary, 'w') as f:
             json.dump(metadata, f, indent=2, default=str)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, meta_file)
 
     def load_metadata(self, job_id: str) -> Optional[Dict[str, Any]]:
         """Load job metadata from disk.
