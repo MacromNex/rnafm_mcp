@@ -8,6 +8,7 @@ import sys
 import importlib.util
 import hashlib
 import os
+import json
 
 
 CONFIG_SECTIONS = {
@@ -56,9 +57,18 @@ def get_model_path(model_type: str = "rna-fm") -> Optional[Path]:
     env_name, default_name = mapping[model_type]
     configured = os.environ.get(env_name)
     if configured:
-        return Path(configured).expanduser()
+        path = Path(configured).expanduser()
+        return path if path.is_file() else None
     default = get_script_root() / "pretrained" / default_name
     return default if default.exists() else None
+
+
+def require_model_path(model_type: str, explicit: Optional[Union[str, Path]] = None) -> str:
+    """Return an existing local checkpoint or fail closed."""
+    candidate = Path(explicit).expanduser() if explicit else get_model_path(model_type)
+    if candidate is None or not candidate.is_file():
+        raise RuntimeError(f"No existing local checkpoint configured for {model_type}")
+    return str(candidate.resolve())
 
 
 def lazy_import_fm():
@@ -194,6 +204,12 @@ def normalize_config(user_config: Optional[Dict[str, Any]], kind: str) -> Dict[s
                 break
 
     return normalized
+
+
+def load_config_file(path: Union[str, Path], kind: str) -> Dict[str, Any]:
+    """Load and normalize a documented JSON config file."""
+    with open(path) as handle:
+        return normalize_config(json.load(handle), kind)
 
 
 def reject_mock_fallback(use_mock: bool, detail: str = "") -> None:

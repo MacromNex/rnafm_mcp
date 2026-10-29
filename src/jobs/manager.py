@@ -6,6 +6,7 @@ import threading
 import time
 import sys
 import os
+import signal
 from pathlib import Path
 from datetime import datetime
 from typing import Optional, Dict, Any
@@ -135,6 +136,8 @@ class JobManager:
         self.store.save_metadata(job_id, metadata)
 
         try:
+            requested_output = None
+            output_path = job_dir / "output"
             # Build command
             cmd = [sys.executable, str(Path(script_path).resolve())]
 
@@ -145,9 +148,10 @@ class JobManager:
                 if value is not None:
                     flag_name = f"--{key.replace('_', '-')}"
                     if isinstance(value, bool):
-                        # Boolean flags: only add the flag if True
                         if value:
                             cmd.append(flag_name)
+                        elif key == "use_mock":
+                            cmd.append("--no-mock")
                     elif isinstance(value, (list, tuple)):
                         cmd.append(flag_name)
                         cmd.extend(str(item) for item in value)
@@ -156,9 +160,7 @@ class JobManager:
                         cmd.extend([flag_name, str(value)])
 
             # Set output directory
-            requested_output = (
-                Path(output_dir).expanduser().resolve() if output_dir else None
-            )
+            requested_output = Path(output_dir).expanduser().resolve() if output_dir else None
             output_path = requested_output or job_dir / "output"
             output_path.mkdir(parents=True, exist_ok=True)
             cmd.extend(["--output", str(output_path)])
@@ -175,6 +177,7 @@ class JobManager:
                     stderr=subprocess.STDOUT,
                     cwd=str(Path.cwd()),
                     env={**os.environ, **(env or {})},
+                    start_new_session=(os.name == "posix"),
                 )
 
                 # Track the process
@@ -183,7 +186,12 @@ class JobManager:
                 # Wait for completion
                 return_code = process.wait()
 
-            # Update status based on return code
+            current = self.store.load_metadata(job_id)
+            if current is not None:
+                metadata = current
+            if metadata.get("status") == JobStatus.CANCELLED.value:
+                return
+
             if return_code == 0:
                 metadata["status"] = JobStatus.COMPLETED.value
                 metadata["output_files"] = self._collect_output_files(output_path)
@@ -199,12 +207,20 @@ class JobManager:
             logger.error(f"Job {job_id} failed: {e}")
 
         finally:
-            metadata["completed_at"] = datetime.now().isoformat()
-            metadata["output_directory"] = str(output_path)
-            metadata["requested_output_dir"] = (
+            latest = self.store.load_metadata(job_id) or metadata
+            latest["output_directory"] = str(output_path)
+            latest["requested_output_dir"] = (
                 str(requested_output) if requested_output else None
             )
-            self.store.save_metadata(job_id, metadata)
+            if latest.get("status") != JobStatus.CANCELLED.value:
+                metadata["output_directory"] = str(output_path)
+                metadata["requested_output_dir"] = (
+                    str(requested_output) if requested_output else None
+                )
+                metadata["completed_at"] = datetime.now().isoformat()
+                self.store.save_metadata(job_id, metadata)
+            else:
+                self.store.save_metadata(job_id, latest)
             self._running_processes.pop(job_id, None)
 
     def _collect_output_files(self, output_dir: Path) -> list:
@@ -338,12 +354,18 @@ class JobManager:
         if job_id in self._running_processes:
             try:
                 process = self._running_processes[job_id]
-                process.terminate()
+                if os.name == "posix":
+                    os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+                else:
+                    process.terminate()
 
                 # Wait a bit for graceful termination
                 time.sleep(1)
                 if process.poll() is None:
-                    process.kill()
+                    if os.name == "posix":
+                        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                    else:
+                        process.kill()
 
                 # Update metadata
                 metadata = self.store.load_metadata(job_id)

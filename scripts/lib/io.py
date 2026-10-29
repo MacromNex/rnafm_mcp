@@ -16,6 +16,20 @@ def safe_name(name: str, fallback: str = "sequence") -> str:
     return cleaned or fallback
 
 
+def unique_safe_name(name: str, used: set, fallback: str = "sequence") -> str:
+    """Return a safe stem that is unique within the current output set."""
+    stem = safe_name(name, fallback)
+    if stem not in used:
+        used.add(stem)
+        return stem
+    import hashlib
+
+    suffix = hashlib.sha1(str(name).encode()).hexdigest()[:8]
+    stem = f"{stem}_{suffix}"
+    used.add(stem)
+    return stem
+
+
 def resolve_inside(root: Union[str, Path], name: str) -> Path:
     """Resolve a child path and reject traversal or absolute overrides."""
     root_path = Path(root).resolve()

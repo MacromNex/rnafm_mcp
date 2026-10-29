@@ -23,6 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 SRC = ROOT / "src"
 EXAMPLES = ROOT / "examples"
+TEST_TMP_ROOT = Path(os.environ.get("RNAFM_TEST_TMPDIR", tempfile.gettempdir()))
+TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(EXAMPLES))
@@ -39,7 +41,7 @@ class SafeNameTests(unittest.TestCase):
     def test_rejects_job_id_traversal(self):
         from jobs.store import JobStore
 
-        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
             store = JobStore(Path(tmp))
             with self.assertRaises(ValueError):
                 store.get_job_dir("../outside")
@@ -89,6 +91,137 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(classification["pca_components"], 2)
         self.assertTrue(classification["use_mock"])
         self.assertEqual(classification["device"], "cpu")
+
+    def test_run_functions_load_mcp_config_files(self):
+        import rna_embeddings
+        import rna_classification
+        import secondary_structure
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            fasta = ROOT / "examples/data/example.fasta"
+
+            emb_cfg = root / "embeddings.json"
+            emb_cfg.write_text(
+                json.dumps(
+                    {
+                        "processing": {"use_mock": True, "batch_size": 2},
+                        "model": {"device": "cpu", "embedding_dim": 640},
+                    }
+                )
+            )
+            emb = rna_embeddings.run_rna_embeddings(
+                fasta, root / "emb", config_file=emb_cfg
+            )
+            self.assertEqual(emb["metadata"]["embedding_type"], "Mock")
+            self.assertEqual(emb["metadata"]["config"]["batch_size"], 2)
+
+            ss_cfg = root / "ss.json"
+            ss_cfg.write_text(
+                json.dumps(
+                    {
+                        "prediction": {"use_mock": True, "threshold": 0.4},
+                        "model": {"device": "cpu"},
+                        "output": {"formats": ["npy", "txt"]},
+                    }
+                )
+            )
+            ss = secondary_structure.run_secondary_structure(
+                fasta, root / "ss", config_file=ss_cfg
+            )
+            self.assertEqual(ss["metadata"]["prediction_type"], "Mock")
+            self.assertEqual(ss["metadata"]["config"]["threshold"], 0.4)
+            self.assertEqual(ss["metadata"]["config"]["output_formats"], ["npy", "txt"])
+
+            cls_cfg = root / "cls.json"
+            cls_cfg.write_text(
+                json.dumps(
+                    {
+                        "processing": {"use_mock": True},
+                        "clustering": {"num_clusters": 2, "pca_components": 2},
+                        "model": {"device": "cpu"},
+                    }
+                )
+            )
+            cls = rna_classification.run_rna_classification(
+                fasta, root / "cls", config_file=cls_cfg
+            )
+            self.assertEqual(cls["metadata"]["num_clusters"], 2)
+            self.assertEqual(cls["metadata"]["config"]["pca_components"], 2)
+
+    def test_mcp_sync_tools_apply_config_file_before_defaults(self):
+        import server
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            fasta = ROOT / "examples/data/example.fasta"
+
+            emb_cfg = root / "emb.json"
+            emb_cfg.write_text(json.dumps({"processing": {"use_mock": True}}))
+            emb = server.extract_rna_embeddings.fn(
+                input_file=str(fasta),
+                output_file=str(root / "emb"),
+                config_file=str(emb_cfg),
+            )
+            self.assertEqual(emb["status"], "success")
+            self.assertEqual(emb["metadata"]["embedding_type"], "Mock")
+
+            ss_cfg = root / "ss.json"
+            ss_cfg.write_text(
+                json.dumps(
+                    {
+                        "prediction": {"use_mock": True, "threshold": 0.4},
+                        "output": {"formats": ["npy", "txt"]},
+                    }
+                )
+            )
+            ss = server.predict_secondary_structure.fn(
+                input_file=str(fasta),
+                output_file=str(root / "ss"),
+                config_file=str(ss_cfg),
+            )
+            self.assertEqual(ss["status"], "success")
+            self.assertEqual(ss["metadata"]["prediction_type"], "Mock")
+            self.assertEqual(ss["metadata"]["config"]["threshold"], 0.4)
+            self.assertEqual(ss["metadata"]["config"]["output_formats"], ["npy", "txt"])
+
+            cls_cfg = root / "cls.json"
+            cls_cfg.write_text(
+                json.dumps(
+                    {
+                        "processing": {"use_mock": True},
+                        "clustering": {"num_clusters": 2, "pca_components": 2},
+                    }
+                )
+            )
+            cls = server.classify_rna_sequences.fn(
+                input_file=str(fasta),
+                output_file=str(root / "cls"),
+                config_file=str(cls_cfg),
+            )
+            self.assertEqual(cls["status"], "success")
+            self.assertEqual(cls["num_clusters"], 2)
+
+    def test_mcp_async_job_applies_config_file(self):
+        import server
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            cfg = root / "emb.json"
+            cfg.write_text(json.dumps({"processing": {"use_mock": True}}))
+            submit = server.submit_rna_embeddings.fn(
+                input_file=str(ROOT / "examples/data/example.fasta"),
+                output_dir=str(root / "out"),
+                config_file=str(cfg),
+            )
+            for _ in range(200):
+                status = server.get_job_status.fn(submit["job_id"])
+                if status["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(status["status"], "completed")
+            summary = (root / "out" / "embeddings_summary.txt").read_text()
+            self.assertIn("Mock", summary)
 
 
 class CliTests(unittest.TestCase):
@@ -145,7 +278,7 @@ class CliTests(unittest.TestCase):
 
 class RealModeTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp")
+        self.tmp = tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT)
         self.root = Path(self.tmp.name)
         self.fasta = self.root / "input.fasta"
         self.fasta.write_text(">one\nACGUACGU\n")
@@ -190,6 +323,41 @@ class RealModeTests(unittest.TestCase):
                     self.fasta, self.root / "out", use_mock=False, device="cpu"
                 )
 
+    def test_real_mode_requires_existing_checkpoints(self):
+        import rna_embeddings
+        import rna_classification
+        import secondary_structure
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("RNAFM_MODEL", None)
+            os.environ.pop("RNAFM_MRNA_MODEL", None)
+            os.environ.pop("RNAFM_SS_MODEL", None)
+            with self.assertRaises(RuntimeError):
+                rna_embeddings.run_rna_embeddings(
+                    self.fasta, self.root / "emb", use_mock=False, device="cpu"
+                )
+            with self.assertRaises(RuntimeError):
+                rna_classification.run_rna_classification(
+                    self.fasta,
+                    self.root / "cls",
+                    use_mock=False,
+                    device="cpu",
+                    num_clusters=1,
+                )
+            with self.assertRaises(RuntimeError):
+                secondary_structure.run_secondary_structure(
+                    self.fasta, self.root / "ss", use_mock=False, device="cpu"
+                )
+
+    def test_classification_without_torch_fails_when_mock_not_requested(self):
+        import rna_classification
+
+        with mock.patch.object(rna_classification, "TORCH_AVAILABLE", False):
+            with self.assertRaises(RuntimeError):
+                rna_classification.extract_embeddings_for_classification(
+                    [("x", "ACGU")], use_mock=False, device="cpu"
+                )
+
 
 class ArtifactTests(unittest.TestCase):
     def test_structure_text_and_ct_use_non_crossing_pairs(self):
@@ -206,10 +374,38 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(structure, "((.....))")
         self.assertFalse(secondary_structure.has_crossing(pairs))
 
+    def test_structure_rejects_shared_endpoints(self):
+        import numpy as np
+        import secondary_structure
+
+        probabilities = np.zeros((9, 9))
+        probabilities[0, 7] = probabilities[7, 0] = 0.9
+        probabilities[0, 8] = probabilities[8, 0] = 0.9
+        pairs = secondary_structure.non_crossing_pairs(probabilities, 0.5)
+        used = [idx for pair in pairs for idx in pair]
+        self.assertEqual(len(used), len(set(used)))
+
+    def test_example_structure_ct_uses_non_conflicting_dot_bracket(self):
+        import numpy as np
+        import use_case_2_secondary_structure as example
+
+        probabilities = np.zeros((9, 9))
+        probabilities[0, 3] = probabilities[3, 0] = 0.9
+        probabilities[0, 4] = probabilities[4, 0] = 0.9
+        structure = example.predict_dot_bracket(probabilities, 0.5)
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            path = Path(tmp) / "x.ct"
+            example.save_ct_format("ACGUACGUA", structure, path, "x")
+            rows = path.read_text().splitlines()[1:]
+            partners = [int(line.split()[4]) for line in rows]
+            paired = [(i + 1, p) for i, p in enumerate(partners) if p]
+            for position, partner in paired:
+                self.assertEqual(partners[partner - 1], position)
+
     def test_ct_final_column_is_always_one(self):
         import secondary_structure
 
-        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
             output = Path(tmp)
             seq = "GGGAAACCC"
             probabilities = __import__("numpy").zeros((len(seq), len(seq)))
@@ -265,7 +461,7 @@ class ArtifactTests(unittest.TestCase):
             },
         ]
         module = importlib.import_module("use_case_4_mrna_expression")
-        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
             path = module.write_mrna_features_csv(Path(tmp), results)
             with path.open() as handle:
                 rows = list(csv.reader(handle))
@@ -289,7 +485,7 @@ class ArtifactTests(unittest.TestCase):
                 "embeddings": {"mean": __import__("numpy").ones(4)},
             },
         ]
-        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
             path = module.write_utr_features_csv(Path(tmp), "5UTR", results)
             with path.open() as handle:
                 rows = list(csv.reader(handle))
@@ -298,10 +494,35 @@ class ArtifactTests(unittest.TestCase):
             self.assertEqual(len(header), len(set(header)))
         self.assertEqual(rows[2][0], "two")
 
+    def test_save_utr_analysis_completes_with_feature_csv(self):
+        module = importlib.import_module("use_case_5_utr_function")
+        results = [
+            {
+                "name": "one",
+                "length": 6,
+                "utr_features": {
+                    "length": 6,
+                    "gc_content": 0.5,
+                    "has_kozak": True,
+                    "uorf_count": 0,
+                    "riboswitch_like": False,
+                    "stem_propensity": 0.4,
+                },
+                "embeddings": {
+                    "mean": __import__("numpy").ones(4),
+                    "max": __import__("numpy").ones(4),
+                },
+                "regulatory_elements": {"elements": []},
+            }
+        ]
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            module.save_utr_analysis(results, tmp, "5UTR")
+            self.assertTrue((Path(tmp) / "5utr_features.csv").exists())
+
     def test_classification_outputs_are_json_serializable(self):
         import rna_classification
 
-        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
             output = Path(tmp) / "classification"
             rna_classification.run_rna_classification(
                 ROOT / "examples/data/example.fasta",
@@ -375,6 +596,7 @@ class ArtifactTests(unittest.TestCase):
         fake_fm.pretrained.mrna_fm_t12.return_value = (FakeModel(), FakeAlphabet())
         sequences = [("long", "A" * 96), ("short", "A" * 45)]
         with mock.patch.object(rna_embeddings, "lazy_import_fm", return_value=fake_fm), \
+             mock.patch.object(rna_embeddings, "require_model_path", return_value="/fake/model.pth"), \
              mock.patch.object(rna_embeddings, "TORCH_AVAILABLE", True), \
              mock.patch.object(
                  rna_embeddings,
@@ -395,13 +617,26 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(result["long"].shape[0], 32)
         self.assertEqual(result["short"].shape[0], 15)
 
+    def test_sanitized_sequence_names_do_not_overwrite_each_other(self):
+        import rna_embeddings
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            fasta = root / "input.fasta"
+            fasta.write_text(">a b\nACGUACGU\n>a_b\nACGUACGU\n")
+            rna_embeddings.run_rna_embeddings(
+                fasta, root / "out", use_mock=True
+            )
+            files = sorted((root / "out").glob("*_embeddings.npy"))
+            self.assertEqual(len(files), 2)
+
 
 
 class JobManagerTests(unittest.TestCase):
     def test_subprocess_uses_current_interpreter_and_absolute_input(self):
         from jobs.manager import JobManager
 
-        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
             root = Path(tmp)
             script = root / "probe.py"
             output_marker = root / "cwd.txt"
@@ -428,7 +663,7 @@ class JobManagerTests(unittest.TestCase):
     def test_list_arguments_are_passed_as_multiple_values(self):
         from jobs.manager import JobManager
 
-        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
             root = Path(tmp)
             script = root / "probe.py"
             script.write_text(
@@ -451,10 +686,56 @@ class JobManagerTests(unittest.TestCase):
             log = (manager.store.get_job_dir(submit["job_id"]) / "job.log").read_text()
             self.assertEqual(json.loads(log.splitlines()[-1]), ["npy", "txt", "ct"])
 
+    def test_false_boolean_is_forwarded_as_negative_flag(self):
+        from jobs.manager import JobManager
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            script = root / "probe.py"
+            script.write_text(
+                "import sys,json\n"
+                "print(json.dumps(sys.argv[1:]))\n"
+            )
+            manager = JobManager(root / "jobs")
+            submit = manager.submit_job(
+                str(script), {"use_mock": False}, "false-bool"
+            )
+            for _ in range(100):
+                status = manager.get_job_status(submit["job_id"])
+                if status["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(status["status"], "completed")
+            log = (manager.store.get_job_dir(submit["job_id"]) / "job.log").read_text()
+            self.assertIn("--no-mock", json.loads(log.splitlines()[-1]))
+
+    def test_cancel_is_terminal_and_stops_child_process_group(self):
+        from jobs.manager import JobManager
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            marker = root / "child-finished"
+            child = (
+                "import subprocess,sys,time;"
+                "subprocess.Popen([sys.executable,'-c',"
+                f"\"import time,pathlib;time.sleep(0.5);pathlib.Path({str(marker)!r}).write_text('done')\"]);"
+                "time.sleep(3)"
+            )
+            script = root / "parent.py"
+            script.write_text(child)
+            manager = JobManager(root / "jobs")
+            submit = manager.submit_job(str(script), {}, "cancel")
+            time.sleep(0.15)
+            result = manager.cancel_job(submit["job_id"])
+            self.assertEqual(result["status"], "success")
+            time.sleep(0.8)
+            self.assertFalse(marker.exists())
+            self.assertEqual(manager.get_job_status(submit["job_id"])["status"], "cancelled")
+
     def test_output_dir_is_honored(self):
         from jobs.manager import JobManager
 
-        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
             root = Path(tmp)
             script = root / "probe.py"
             input_file = root / "input.fasta"
@@ -484,7 +765,7 @@ class JobManagerTests(unittest.TestCase):
     def test_running_job_after_restart_is_cancellable(self):
         from jobs.manager import JobManager
 
-        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
             root = Path(tmp)
             manager = JobManager(root)
             job_id = "deadbeef"
@@ -512,7 +793,7 @@ class McpMetricsTests(unittest.TestCase):
     def test_sync_structure_and_classification_metrics_match_metadata(self):
         import server
 
-        with tempfile.TemporaryDirectory(dir="/data1024/macromnex/tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
             root = Path(tmp)
             result = server.predict_secondary_structure.fn(
                 str(ROOT / "examples/data/example.fasta"),
@@ -567,7 +848,16 @@ class DocumentationTests(unittest.TestCase):
             text = (ROOT / "examples" / filename).read_text()
             for env_name in env_names:
                 self.assertIn(env_name, text, filename)
+            self.assertIn("RNAFM_REPO", text, filename)
             self.assertNotIn("repr_layers=[33]", text, filename)
+
+    def test_csv_examples_honor_rnafm_repo_environment(self):
+        for filename in (
+            "use_case_4_mrna_expression.py",
+            "use_case_5_utr_function.py",
+        ):
+            text = (ROOT / "examples" / filename).read_text()
+            self.assertIn("RNAFM_REPO", text, filename)
 
 
 if __name__ == "__main__":

@@ -20,7 +20,8 @@ from pathlib import Path
 
 # Add the repo path for imports
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT / "repo" / "RNA-FM"))
+REPO_ROOT = Path(os.environ.get("RNAFM_REPO", PROJECT_ROOT / "repo" / "RNA-FM"))
+sys.path.insert(0, str(REPO_ROOT))
 
 
 def safe_name(name: str) -> str:

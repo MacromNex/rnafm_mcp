@@ -34,7 +34,7 @@ except ImportError:
     TORCH_AVAILABLE = False
 
 # Local utilities
-from lib.io import load_fasta, ensure_output_dir, write_summary_file, safe_name
+from lib.io import load_fasta, ensure_output_dir, write_summary_file, unique_safe_name
 from lib.utils import (
     lazy_import_fm,
     sequence_stats,
@@ -42,6 +42,8 @@ from lib.utils import (
     create_deterministic_seed,
     normalize_config,
     get_model_path,
+    load_config_file,
+    require_model_path,
 )
 
 # ==============================================================================
@@ -123,10 +125,15 @@ def non_crossing_pairs(probability_matrix: np.ndarray, threshold: float) -> List
     candidates.sort(reverse=True)
 
     pairs: List[Tuple[int, int]] = []
+    used = set()
     for _, i, j in candidates:
+        if i in used or j in used:
+            continue
         if any((i < a < j < b) or (a < i < b < j) for a, b in pairs):
             continue
         pairs.append((i, j))
+        used.add(i)
+        used.add(j)
 
     return sorted(pairs)
 
@@ -177,7 +184,9 @@ def predict_real_secondary_structure(sequences: List[Tuple[str, str]],
     try:
         # Load RNA-FM model with secondary structure predictor
         print("Loading RNA-FM model with secondary structure predictor...")
-        backbone_path = backbone_path or get_model_path("rna-fm")
+        backbone_path = require_model_path("rna-fm", backbone_path)
+        model_path = require_model_path("ss", model_path)
+        patched_loaders = []
         if backbone_path:
             import fm.pretrained as pretrained
             import fm.downstream as downstream
@@ -193,10 +202,19 @@ def predict_real_secondary_structure(sequences: List[Tuple[str, str]],
             pretrained.rna_fm_t12 = local_loader
             downstream.rna_fm_t12 = local_loader
             backbones.rna_fm_t12 = local_loader
+            patched_loaders = [
+                (pretrained, original_loader),
+                (downstream, original_loader),
+                (backbones, original_loader),
+            ]
 
-        model, alphabet = fm.downstream.build_rnafm_resnet(
-            type="ss", model_location=model_path
-        )
+        try:
+            model, alphabet = fm.downstream.build_rnafm_resnet(
+                type="ss", model_location=model_path
+            )
+        finally:
+            for module, loader in patched_loaders:
+                module.rna_fm_t12 = loader
         batch_converter = alphabet.get_batch_converter()
         model.eval()  # Disable dropout for deterministic results
 
@@ -268,8 +286,10 @@ def save_structure_outputs(predictions: Dict[str, Dict[str, Any]],
     """
     saved_files = {fmt: [] for fmt in output_formats}
     sequence_dict = {name: seq for name, seq in sequences}
+    used_names = set()
 
     for seq_name, pred_data in predictions.items():
+        stem = unique_safe_name(seq_name, used_names)
         seq_str = sequence_dict[seq_name]
         prob_matrix = pred_data["probability_matrix"]
         structure = pred_data["structure_string"]
@@ -277,13 +297,13 @@ def save_structure_outputs(predictions: Dict[str, Dict[str, Any]],
 
         # Save probability matrix (.npy)
         if "npy" in output_formats:
-            prob_file = output_dir / f"{safe_name(seq_name)}_probability_matrix.npy"
+            prob_file = output_dir / f"{stem}_probability_matrix.npy"
             np.save(prob_file, prob_matrix)
             saved_files["npy"].append(str(prob_file))
 
         # Save structure string (.txt)
         if "txt" in output_formats:
-            txt_file = output_dir / f"{safe_name(seq_name)}_structure.txt"
+            txt_file = output_dir / f"{stem}_structure.txt"
             with open(txt_file, 'w') as f:
                 f.write(f">{seq_name}\n")
                 f.write(f"Sequence: {seq_str}\n")
@@ -295,7 +315,7 @@ def save_structure_outputs(predictions: Dict[str, Dict[str, Any]],
 
         # Save CT format (Connect Table)
         if "ct" in output_formats:
-            ct_file = output_dir / f"{safe_name(seq_name)}_structure.ct"
+            ct_file = output_dir / f"{stem}_structure.ct"
             with open(ct_file, 'w') as f:
                 f.write(f"{len(seq_str)} {seq_name}\n")
 
@@ -317,6 +337,7 @@ def run_secondary_structure(
     input_file: Union[str, Path],
     output_file: Optional[Union[str, Path]] = None,
     config: Optional[Dict[str, Any]] = None,
+    config_file: Optional[Union[str, Path]] = None,
     **kwargs
 ) -> Dict[str, Any]:
     """
@@ -340,7 +361,10 @@ def run_secondary_structure(
     """
     # Setup
     input_file = Path(input_file)
-    config = merge_configs(DEFAULT_CONFIG, config, **kwargs)
+    file_config = load_config_file(config_file, "structure") if config_file else None
+    runtime_overrides = dict(config or {})
+    runtime_overrides.update(kwargs)
+    config = merge_configs(DEFAULT_CONFIG, file_config, **runtime_overrides)
 
     if not input_file.exists():
         raise FileNotFoundError(f"Input file not found: {input_file}")
@@ -452,8 +476,13 @@ def add_arguments(parser, defaults=None):
     parser.add_argument('--config', '-c', help='Config file (JSON)')
     parser.add_argument('--threshold', '-t', type=float, default=argparse.SUPPRESS,
                        help='Probability threshold for base pairing (default: 0.5)')
-    parser.add_argument('--use-mock', action='store_true', default=argparse.SUPPRESS,
-                       help='Force use of mock structure prediction')
+    mock_group = parser.add_mutually_exclusive_group()
+    mock_group.add_argument('--use-mock', dest='use_mock', action='store_true',
+                            default=argparse.SUPPRESS,
+                            help='Force use of mock structure prediction')
+    mock_group.add_argument('--no-mock', dest='use_mock', action='store_false',
+                            default=argparse.SUPPRESS,
+                            help='Force real-model mode even if config enables mock')
     parser.add_argument('--device', choices=['cuda', 'cpu'], default=argparse.SUPPRESS,
                        help='Device to use (default: cuda)')
     parser.add_argument('--formats', nargs='+', choices=['npy', 'txt', 'ct'],

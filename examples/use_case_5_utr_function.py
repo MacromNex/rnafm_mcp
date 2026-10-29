@@ -26,7 +26,8 @@ except ImportError:
 
 # Add the repository without relying on the caller's cwd.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT / "repo" / "RNA-FM"))
+REPO_ROOT = Path(os.environ.get("RNAFM_REPO", PROJECT_ROOT / "repo" / "RNA-FM"))
+sys.path.insert(0, str(REPO_ROOT))
 
 
 def write_utr_features_csv(output_dir, region_type, results):
@@ -475,7 +476,7 @@ def save_utr_analysis(results, output_dir, region_type):
 
             f.write("-" * 60 + "\\n")
 
-    write_utr_features_csv(output_dir, region_type, results)
+    features_file = write_utr_features_csv(output_dir, region_type, results)
 
     # Save regulatory elements summary
     elements_file = os.path.join(output_dir, f"{region_type.lower()}_regulatory_elements.txt")

@@ -43,7 +43,7 @@ except ImportError:
     SKLEARN_AVAILABLE = False
 
 # Local utilities
-from lib.io import load_fasta, ensure_output_dir, write_summary_file, safe_name
+from lib.io import load_fasta, ensure_output_dir, write_summary_file
 from lib.utils import (
     lazy_import_fm,
     sequence_stats,
@@ -51,6 +51,8 @@ from lib.utils import (
     create_deterministic_seed,
     normalize_config,
     get_model_path,
+    load_config_file,
+    require_model_path,
 )
 
 # ==============================================================================
@@ -119,10 +121,7 @@ def extract_embeddings_for_classification(sequences: List[Tuple[str, str]],
     Returns:
         Embeddings array of shape (n_sequences, embedding_dim)
     """
-    if use_mock or not TORCH_AVAILABLE:
-        if not use_mock:
-            print("PyTorch unavailable, using mock embeddings...")
-
+    if use_mock:
         # Generate mock embeddings (sequence-level, not position-wise)
         embeddings = []
         for seq_name, seq_str in sequences:
@@ -156,15 +155,18 @@ def extract_embeddings_for_classification(sequences: List[Tuple[str, str]],
         return np.array(embeddings)
 
     else:
+        if not TORCH_AVAILABLE:
+            raise RuntimeError("PyTorch unavailable; use --use-mock explicitly for mock embeddings")
         # Use real RNA-FM embeddings
         fm = lazy_import_fm()
         if fm is None:
             raise RuntimeError("RNA-FM unavailable; use --use-mock to run the mock path explicitly")
 
         try:
+            resolved_model_path = require_model_path("rna-fm", model_path)
             # Load RNA-FM model
             print("Loading RNA-FM model...")
-            model, alphabet = fm.pretrained.rna_fm_t12(model_path)
+            model, alphabet = fm.pretrained.rna_fm_t12(resolved_model_path)
             batch_converter = alphabet.get_batch_converter()
             model.eval()
 
@@ -305,6 +307,7 @@ def run_rna_classification(
     input_file: Union[str, Path],
     output_file: Optional[Union[str, Path]] = None,
     config: Optional[Dict[str, Any]] = None,
+    config_file: Optional[Union[str, Path]] = None,
     **kwargs
 ) -> Dict[str, Any]:
     """
@@ -329,7 +332,10 @@ def run_rna_classification(
     """
     # Setup
     input_file = Path(input_file)
-    config = merge_configs(DEFAULT_CONFIG, config, **kwargs)
+    file_config = load_config_file(config_file, "classification") if config_file else None
+    runtime_overrides = dict(config or {})
+    runtime_overrides.update(kwargs)
+    config = merge_configs(DEFAULT_CONFIG, file_config, **runtime_overrides)
 
     if not input_file.exists():
         raise FileNotFoundError(f"Input file not found: {input_file}")
@@ -463,8 +469,13 @@ def add_arguments(parser, defaults=None):
     parser.add_argument('--config', '-c', help='Config file (JSON)')
     parser.add_argument('--clusters', '-k', type=int, default=argparse.SUPPRESS,
                        help='Number of clusters (default: 3)')
-    parser.add_argument('--use-mock', action='store_true', default=argparse.SUPPRESS,
-                       help='Force use of mock embeddings')
+    mock_group = parser.add_mutually_exclusive_group()
+    mock_group.add_argument('--use-mock', dest='use_mock', action='store_true',
+                            default=argparse.SUPPRESS,
+                            help='Force use of mock embeddings')
+    mock_group.add_argument('--no-mock', dest='use_mock', action='store_false',
+                            default=argparse.SUPPRESS,
+                            help='Force real-model mode even if config enables mock')
     parser.add_argument('--device', choices=['cuda', 'cpu'], default=argparse.SUPPRESS,
                        help='Device to use (default: cuda)')
     parser.add_argument('--pca-components', type=int, default=argparse.SUPPRESS,

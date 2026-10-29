@@ -79,7 +79,10 @@ class JobStore:
         jobs = []
         for job_dir in self.jobs_dir.iterdir():
             if job_dir.is_dir():
-                metadata = self.load_metadata(job_dir.name)
+                try:
+                    metadata = self.load_metadata(job_dir.name)
+                except ValueError:
+                    continue
                 if metadata:
                     if status is None or metadata.get("status") == status:
                         jobs.append(metadata)

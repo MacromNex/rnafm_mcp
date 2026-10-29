@@ -116,7 +116,7 @@ def list_jobs(status: Optional[str] = None) -> dict:
 def extract_rna_embeddings(
     input_file: str,
     output_file: Optional[str] = None,
-    use_mock: bool = False,
+    use_mock: Optional[bool] = None,
     config_file: Optional[str] = None
 ) -> dict:
     """
@@ -147,12 +147,14 @@ def extract_rna_embeddings(
     from rna_embeddings import run_rna_embeddings
 
     try:
-        result = run_rna_embeddings(
-            input_file=input_file,
-            output_file=output_file,
-            use_mock=use_mock,
-            config_file=config_file
-        )
+        options = {
+            "input_file": input_file,
+            "output_file": output_file,
+            "config_file": config_file,
+        }
+        if use_mock is not None:
+            options["use_mock"] = use_mock
+        result = run_rna_embeddings(**options)
 
         # Extract key information for MCP response
         embeddings = result.get('embeddings', {})
@@ -188,7 +190,7 @@ def extract_rna_embeddings(
 def submit_rna_embeddings(
     input_file: str,
     output_dir: Optional[str] = None,
-    use_mock: bool = False,
+    use_mock: Optional[bool] = None,
     config_file: Optional[str] = None,
     job_name: Optional[str] = None
 ) -> dict:
@@ -213,13 +215,16 @@ def submit_rna_embeddings(
     """
     script_path = str(SCRIPTS_DIR / "rna_embeddings.py")
 
+    job_args = {
+        "input": input_file,
+        "config": config_file,
+    }
+    if use_mock is not None:
+        job_args["use_mock"] = use_mock
+
     return job_manager.submit_job(
         script_path=script_path,
-        args={
-            "input": input_file,
-            "use_mock": use_mock,
-            "config": config_file
-        },
+        args=job_args,
         job_name=job_name or "rna_embeddings",
         output_dir=output_dir,
     )
@@ -233,8 +238,8 @@ def submit_rna_embeddings(
 def predict_secondary_structure(
     input_file: str,
     output_file: Optional[str] = None,
-    threshold: float = 0.5,
-    use_mock: bool = False,
+    threshold: Optional[float] = None,
+    use_mock: Optional[bool] = None,
     formats: Optional[List[str]] = None,
     config_file: Optional[str] = None
 ) -> dict:
@@ -267,14 +272,18 @@ def predict_secondary_structure(
     from secondary_structure import run_secondary_structure
 
     try:
-        result = run_secondary_structure(
-            input_file=input_file,
-            output_file=output_file,
-            threshold=threshold,
-            use_mock=use_mock,
-            formats=formats or ["npy", "txt", "ct"],
-            config_file=config_file
-        )
+        options = {
+            "input_file": input_file,
+            "output_file": output_file,
+            "config_file": config_file,
+        }
+        if threshold is not None:
+            options["threshold"] = threshold
+        if use_mock is not None:
+            options["use_mock"] = use_mock
+        if formats is not None:
+            options["output_formats"] = formats
+        result = run_secondary_structure(**options)
 
         # Extract key information for MCP response
         metadata = result.get('metadata', {})
@@ -301,8 +310,8 @@ def predict_secondary_structure(
 def submit_secondary_structure(
     input_file: str,
     output_dir: Optional[str] = None,
-    threshold: float = 0.5,
-    use_mock: bool = False,
+    threshold: Optional[float] = None,
+    use_mock: Optional[bool] = None,
     formats: Optional[List[str]] = None,
     config_file: Optional[str] = None,
     job_name: Optional[str] = None
@@ -327,15 +336,20 @@ def submit_secondary_structure(
     """
     script_path = str(SCRIPTS_DIR / "secondary_structure.py")
 
+    job_args = {
+        "input": input_file,
+        "config": config_file,
+    }
+    if threshold is not None:
+        job_args["threshold"] = threshold
+    if use_mock is not None:
+        job_args["use_mock"] = use_mock
+    if formats is not None:
+        job_args["formats"] = formats
+
     return job_manager.submit_job(
         script_path=script_path,
-        args={
-            "input": input_file,
-            "threshold": threshold,
-            "use_mock": use_mock,
-            "formats": formats or ["npy", "txt", "ct"],
-            "config": config_file
-        },
+        args=job_args,
         job_name=job_name or "secondary_structure",
         output_dir=output_dir,
     )
@@ -349,9 +363,9 @@ def submit_secondary_structure(
 def classify_rna_sequences(
     input_file: str,
     output_file: Optional[str] = None,
-    num_clusters: int = 3,
-    use_mock: bool = False,
-    pca_components: int = 50,
+    num_clusters: Optional[int] = None,
+    use_mock: Optional[bool] = None,
+    pca_components: Optional[int] = None,
     config_file: Optional[str] = None
 ) -> dict:
     """
@@ -385,14 +399,18 @@ def classify_rna_sequences(
     from rna_classification import run_rna_classification
 
     try:
-        result = run_rna_classification(
-            input_file=input_file,
-            output_file=output_file,
-            num_clusters=num_clusters,
-            use_mock=use_mock,
-            pca_components=pca_components,
-            config_file=config_file
-        )
+        options = {
+            "input_file": input_file,
+            "output_file": output_file,
+            "config_file": config_file,
+        }
+        if num_clusters is not None:
+            options["num_clusters"] = num_clusters
+        if use_mock is not None:
+            options["use_mock"] = use_mock
+        if pca_components is not None:
+            options["pca_components"] = pca_components
+        result = run_rna_classification(**options)
 
         # Extract key information for MCP response
         metadata = result.get('metadata', {})
@@ -405,7 +423,8 @@ def classify_rna_sequences(
             "cluster_sizes": [
                 info["size"]
                 for _, info in sorted(
-                    (analysis.get('cluster_info') or {}).items()
+                    (analysis.get('cluster_info') or {}).items(),
+                    key=lambda item: int(item[0].rsplit("_", 1)[-1]),
                 )
             ],
             "silhouette_score": metadata.get('silhouette_score', -1.0),
@@ -427,9 +446,9 @@ def classify_rna_sequences(
 def submit_rna_classification(
     input_file: str,
     output_dir: Optional[str] = None,
-    num_clusters: int = 3,
-    use_mock: bool = False,
-    pca_components: int = 50,
+    num_clusters: Optional[int] = None,
+    use_mock: Optional[bool] = None,
+    pca_components: Optional[int] = None,
     config_file: Optional[str] = None,
     job_name: Optional[str] = None
 ) -> dict:
@@ -453,15 +472,20 @@ def submit_rna_classification(
     """
     script_path = str(SCRIPTS_DIR / "rna_classification.py")
 
+    job_args = {
+        "input": input_file,
+        "config": config_file,
+    }
+    if num_clusters is not None:
+        job_args["clusters"] = num_clusters
+    if use_mock is not None:
+        job_args["use_mock"] = use_mock
+    if pca_components is not None:
+        job_args["pca_components"] = pca_components
+
     return job_manager.submit_job(
         script_path=script_path,
-        args={
-            "input": input_file,
-            "clusters": num_clusters,
-            "use_mock": use_mock,
-            "pca_components": pca_components,
-            "config": config_file
-        },
+        args=job_args,
         job_name=job_name or "rna_classification",
         output_dir=output_dir,
     )

@@ -27,7 +27,8 @@ except ImportError:
 # Add the repository and sibling helper paths without relying on the caller's cwd.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
-sys.path.insert(0, str(PROJECT_ROOT / "repo" / "RNA-FM"))
+REPO_ROOT = Path(os.environ.get("RNAFM_REPO", PROJECT_ROOT / "repo" / "RNA-FM"))
+sys.path.insert(0, str(REPO_ROOT))
 
 
 def write_mrna_features_csv(output_dir, results):

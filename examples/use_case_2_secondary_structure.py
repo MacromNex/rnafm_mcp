@@ -15,13 +15,18 @@ import argparse
 import os
 import sys
 import re
-import torch
 import numpy as np
 from pathlib import Path
 
+try:
+    import torch
+except ImportError:
+    torch = None
+
 # Add the repo path for imports
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT / "repo" / "RNA-FM"))
+REPO_ROOT = Path(os.environ.get("RNAFM_REPO", PROJECT_ROOT / "repo" / "RNA-FM"))
+sys.path.insert(0, str(REPO_ROOT))
 
 
 def safe_name(name: str) -> str:
@@ -37,6 +42,9 @@ def predict_secondary_structure(input_fasta, output_dir, threshold=0.5):
         output_dir: Directory to save predictions
         threshold: Threshold for base-pair probability (default: 0.5)
     """
+    if torch is None:
+        raise RuntimeError("PyTorch is required for RNA-FM inference")
+
     try:
         import fm
         print("Successfully imported RNA-FM module")
@@ -153,7 +161,7 @@ def predict_secondary_structure(input_fasta, output_dir, threshold=0.5):
 
         # Save in CT format (connectivity table)
         ct_file = os.path.join(output_dir, f"{safe}_structure.ct")
-        save_ct_format(seq_str, contact_map, ct_file, seq_name)
+        save_ct_format(seq_str, dot_bracket, ct_file, seq_name)
 
         print(f"Saved results for {seq_name}:")
         print(f"  - Probability matrix: {prob_matrix_file}")
@@ -205,23 +213,27 @@ def predict_dot_bracket(prob_matrix, threshold=0.5):
 
     return ''.join(structure)
 
-def save_ct_format(sequence, contact_map, output_file, seq_name):
+def save_ct_format(sequence, dot_bracket, output_file, seq_name):
     """Save secondary structure in CT (connectivity table) format"""
     seq_len = len(sequence)
 
-    # Find base pairs
+    # Parse the same non-conflicting pairs used by the dot-bracket output.
     pairs = {}
-    for i in range(seq_len):
-        for j in range(i + 1, seq_len):
-            if contact_map[i, j] == 1:
-                pairs[i] = j
-                pairs[j] = i
+    stack = []
+    for index, symbol in enumerate(dot_bracket):
+        if symbol == "(":
+            stack.append(index)
+        elif symbol == ")" and stack:
+            opener = stack.pop()
+            pairs[opener] = index
+            pairs[index] = opener
 
     with open(output_file, 'w') as f:
         f.write(f"{seq_len} {seq_name}\n")
         for i in range(seq_len):
-            pair_partner = pairs.get(i, 0)
-            f.write(f"{i+1} {sequence[i]} {i} {i+2} {pair_partner+1 if pair_partner > 0 else 0} {i+1}\n")
+            pair_partner = pairs.get(i)
+            partner_column = pair_partner + 1 if pair_partner is not None else 0
+            f.write(f"{i+1} {sequence[i]} {i} {i+2} {partner_column} {i+1}\n")
 
 def main():
     parser = argparse.ArgumentParser(description="Predict RNA secondary structure using RNA-FM")

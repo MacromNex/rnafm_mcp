@@ -34,7 +34,7 @@ except ImportError:
     TORCH_AVAILABLE = False
 
 # Local utilities
-from lib.io import load_fasta, ensure_output_dir, write_summary_file, safe_name
+from lib.io import load_fasta, ensure_output_dir, write_summary_file, unique_safe_name
 from lib.utils import (
     lazy_import_fm,
     sequence_stats,
@@ -42,6 +42,8 @@ from lib.utils import (
     create_deterministic_seed,
     normalize_config,
     get_model_path,
+    load_config_file,
+    require_model_path,
 )
 
 # ==============================================================================
@@ -136,14 +138,15 @@ def extract_real_embeddings(sequences: List[Tuple[str, str]],
         return None
 
     try:
+        resolved_model_path = require_model_path(model_type, model_path)
         # Load the appropriate model
         if model_type == "mrna-fm":
             print("Loading mRNA-FM model...")
-            model, alphabet = fm.pretrained.mrna_fm_t12(model_path)
+            model, alphabet = fm.pretrained.mrna_fm_t12(resolved_model_path)
             print("Note: mRNA-FM requires sequences with length divisible by 3 (codons)")
         else:
             print("Loading RNA-FM model...")
-            model, alphabet = fm.pretrained.rna_fm_t12(model_path)
+            model, alphabet = fm.pretrained.rna_fm_t12(resolved_model_path)
 
         batch_converter = alphabet.get_batch_converter()
         model.eval()  # Disable dropout for deterministic results
@@ -207,6 +210,7 @@ def run_rna_embeddings(
     input_file: Union[str, Path],
     output_file: Optional[Union[str, Path]] = None,
     config: Optional[Dict[str, Any]] = None,
+    config_file: Optional[Union[str, Path]] = None,
     **kwargs
 ) -> Dict[str, Any]:
     """
@@ -230,7 +234,10 @@ def run_rna_embeddings(
     """
     # Setup
     input_file = Path(input_file)
-    config = merge_configs(DEFAULT_CONFIG, config, **kwargs)
+    file_config = load_config_file(config_file, "embeddings") if config_file else None
+    runtime_overrides = dict(config or {})
+    runtime_overrides.update(kwargs)
+    config = merge_configs(DEFAULT_CONFIG, file_config, **runtime_overrides)
 
     if not input_file.exists():
         raise FileNotFoundError(f"Input file not found: {input_file}")
@@ -279,8 +286,9 @@ def run_rna_embeddings(
         output_dir = ensure_output_dir(output_file)
 
         # Save individual embedding files
+        used_names = set()
         for seq_name, embedding in embeddings.items():
-            embedding_file = output_dir / f"{safe_name(seq_name)}_embeddings.npy"
+            embedding_file = output_dir / f"{unique_safe_name(seq_name, used_names)}_embeddings.npy"
             np.save(embedding_file, embedding)
             print(f"Saved embeddings for {seq_name}: {embedding.shape} -> {embedding_file}")
 
@@ -331,8 +339,13 @@ def add_arguments(parser, defaults=None):
     parser.add_argument('--model-type', choices=['rna-fm', 'mrna-fm'],
                        default=argparse.SUPPRESS,
                        help='Model type (default: rna-fm)')
-    parser.add_argument('--use-mock', action='store_true', default=argparse.SUPPRESS,
-                       help='Force use of mock embeddings')
+    mock_group = parser.add_mutually_exclusive_group()
+    mock_group.add_argument('--use-mock', dest='use_mock', action='store_true',
+                            default=argparse.SUPPRESS,
+                            help='Force use of mock embeddings')
+    mock_group.add_argument('--no-mock', dest='use_mock', action='store_false',
+                            default=argparse.SUPPRESS,
+                            help='Force real-model mode even if config enables mock')
     parser.add_argument('--batch-size', type=int, default=argparse.SUPPRESS,
                        help='Batch size for processing (default: 8)')
     parser.add_argument('--device', choices=['cuda', 'cpu'], default=argparse.SUPPRESS,
