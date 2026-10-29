@@ -25,6 +25,10 @@ SRC = ROOT / "src"
 EXAMPLES = ROOT / "examples"
 TEST_TMP_ROOT = Path(os.environ.get("RNAFM_TEST_TMPDIR", tempfile.gettempdir()))
 TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault(
+    "RNAFM_CONFIG_ROOTS",
+    f"{ROOT}{os.pathsep}{TEST_TMP_ROOT}",
+)
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(EXAMPLES))
@@ -149,6 +153,34 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(cls["metadata"]["num_clusters"], 2)
             self.assertEqual(cls["metadata"]["config"]["pca_components"], 2)
 
+    def test_config_loader_ignores_unknown_fields(self):
+        from lib.utils import load_config_file
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "secret": "do-not-echo",
+                        "model": {"type": "rna-fm", "unknown": "x"},
+                        "processing": {"use_mock": True},
+                    }
+                )
+            )
+            config = load_config_file(path, "embeddings")
+        self.assertTrue(config["use_mock"])
+        self.assertNotIn("secret", config)
+        self.assertNotIn("model.unknown", config)
+
+    def test_config_loader_rejects_paths_outside_allowed_roots(self):
+        from lib.utils import load_config_file
+
+        with tempfile.TemporaryDirectory(dir=ROOT.parent) as tmp:
+            path = Path(tmp) / "outside.json"
+            path.write_text('{"processing":{"use_mock":true}}')
+            with self.assertRaises(ValueError):
+                load_config_file(path, "embeddings")
+
     def test_mcp_sync_tools_apply_config_file_before_defaults(self):
         import server
 
@@ -222,6 +254,25 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(status["status"], "completed")
             summary = (root / "out" / "embeddings_summary.txt").read_text()
             self.assertIn("Mock", summary)
+
+    def test_batch_real_mode_flag_is_accepted(self):
+        import server
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            submit = server.submit_batch_rna_analysis.fn(
+                [str(ROOT / "examples/data/example.fasta")],
+                analysis_type="embeddings",
+                output_dir=str(root / "batch"),
+                use_mock=False,
+            )
+            for _ in range(200):
+                status = server.get_job_status.fn(submit["job_id"])
+                if status["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.05)
+            log = server.get_job_log.fn(submit["job_id"])["log_lines"]
+            self.assertNotIn("unrecognized arguments", "\n".join(log))
 
 
 class CliTests(unittest.TestCase):
@@ -858,6 +909,13 @@ class DocumentationTests(unittest.TestCase):
         ):
             text = (ROOT / "examples" / filename).read_text()
             self.assertIn("RNAFM_REPO", text, filename)
+
+    def test_examples_use_existing_checkpoint_validation(self):
+        for path in sorted((ROOT / "examples").glob("use_case_*.py")):
+            text = path.read_text()
+            if path.name == "use_case_1_rna_embeddings_mock.py":
+                continue
+            self.assertIn("require_model_path", text, path.name)
 
 
 if __name__ == "__main__":

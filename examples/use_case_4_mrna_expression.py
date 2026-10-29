@@ -29,6 +29,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 REPO_ROOT = Path(os.environ.get("RNAFM_REPO", PROJECT_ROOT / "repo" / "RNA-FM"))
 sys.path.insert(0, str(REPO_ROOT))
+from lib.utils import require_model_path
 
 
 def write_mrna_features_csv(output_dir, results):
@@ -89,9 +90,7 @@ def analyze_mrna_sequences(input_fasta, output_dir):
     # Load mRNA-FM model
     print("Loading mRNA-FM model...")
     try:
-        model_path = os.environ.get("RNAFM_MRNA_MODEL")
-        if not model_path:
-            raise RuntimeError("RNAFM_MRNA_MODEL is not set to a verified checkpoint")
+        model_path = require_model_path("mrna-fm", os.environ.get("RNAFM_MRNA_MODEL"))
         model, alphabet = fm.pretrained.mrna_fm_t12(model_path)
         batch_converter = alphabet.get_batch_converter()
         model.eval()

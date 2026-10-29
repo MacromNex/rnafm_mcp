@@ -21,7 +21,9 @@ from pathlib import Path
 # Add the repo path for imports
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = Path(os.environ.get("RNAFM_REPO", PROJECT_ROOT / "repo" / "RNA-FM"))
+sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 sys.path.insert(0, str(REPO_ROOT))
+from lib.utils import require_model_path
 
 
 def safe_name(name: str) -> str:
@@ -49,16 +51,12 @@ def extract_embeddings(input_fasta, output_dir, model_type="rna-fm", use_mRNA=Fa
     # Load the appropriate model
     if use_mRNA:
         print("Loading mRNA-FM model...")
-        model_path = os.environ.get("RNAFM_MRNA_MODEL")
-        if not model_path:
-            raise RuntimeError("RNAFM_MRNA_MODEL is not set to a verified checkpoint")
+        model_path = require_model_path("mrna-fm", os.environ.get("RNAFM_MRNA_MODEL"))
         model, alphabet = fm.pretrained.mrna_fm_t12(model_path)
         print("Note: mRNA-FM requires sequences with length divisible by 3 (codons)")
     else:
         print("Loading RNA-FM model...")
-        model_path = os.environ.get("RNAFM_MODEL")
-        if not model_path:
-            raise RuntimeError("RNAFM_MODEL is not set to a verified checkpoint")
+        model_path = require_model_path("rna-fm", os.environ.get("RNAFM_MODEL"))
         model, alphabet = fm.pretrained.rna_fm_t12(model_path)
 
     batch_converter = alphabet.get_batch_converter()

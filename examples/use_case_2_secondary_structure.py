@@ -26,7 +26,9 @@ except ImportError:
 # Add the repo path for imports
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = Path(os.environ.get("RNAFM_REPO", PROJECT_ROOT / "repo" / "RNA-FM"))
+sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 sys.path.insert(0, str(REPO_ROOT))
+from lib.utils import require_model_path
 
 
 def safe_name(name: str) -> str:
@@ -56,10 +58,8 @@ def predict_secondary_structure(input_fasta, output_dir, threshold=0.5):
     # Load RNA-FM model with secondary structure predictor
     print("Loading RNA-FM model with secondary structure predictor...")
     try:
-        backbone_path = os.environ.get("RNAFM_MODEL")
-        ss_path = os.environ.get("RNAFM_SS_MODEL")
-        if not backbone_path or not ss_path:
-            raise RuntimeError("RNAFM_MODEL and RNAFM_SS_MODEL must point to verified checkpoints")
+        backbone_path = require_model_path("rna-fm", os.environ.get("RNAFM_MODEL"))
+        ss_path = require_model_path("ss", os.environ.get("RNAFM_SS_MODEL"))
         import fm.pretrained as pretrained
         import fm.downstream as downstream
         import fm.downstream.backbones as backbones

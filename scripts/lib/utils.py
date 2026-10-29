@@ -19,11 +19,14 @@ CONFIG_SECTIONS = {
         "batch_size": ("processing", "batch_size"),
         "normalize": ("processing", "normalize"),
         "use_mock": ("processing", "use_mock"),
+        "model_path": ("model", "path"),
     },
     "structure": {
         "threshold": ("prediction", "threshold"),
         "use_mock": ("prediction", "use_mock"),
         "output_formats": ("output", "formats"),
+        "model_path": ("model", "path"),
+        "backbone_path": ("model", "backbone_path"),
     },
     "classification": {
         "num_clusters": ("clustering", "num_clusters"),
@@ -31,6 +34,7 @@ CONFIG_SECTIONS = {
         "clustering_method": ("clustering", "method"),
         "use_mock": ("processing", "use_mock"),
         "embedding_dim": ("model", "embedding_dim"),
+        "model_path": ("model", "path"),
     },
 }
 
@@ -183,22 +187,18 @@ def normalize_config(user_config: Optional[Dict[str, Any]], kind: str) -> Dict[s
         raise ValueError(f"Unknown config kind: {kind}")
 
     normalized: Dict[str, Any] = {}
-    for key, value in user_config.items():
-        if isinstance(value, dict):
-            for nested_key, nested_value in value.items():
-                normalized[f"{key}.{nested_key}"] = nested_value
-        else:
-            normalized[key] = value
-
     for target, (section, key) in CONFIG_SECTIONS[kind].items():
-        value = normalized.get(f"{section}.{key}")
+        value = user_config.get(target)
+        if value is None and isinstance(user_config.get(section), dict):
+            value = user_config[section].get(key)
         if value is not None:
             normalized[target] = value
 
     # All three templates can place device at model.device or prediction.device.
     if "device" not in normalized:
         for section in ("model", "prediction", "processing"):
-            value = normalized.get(f"{section}.device")
+            section_config = user_config.get(section)
+            value = section_config.get("device") if isinstance(section_config, dict) else None
             if value is not None:
                 normalized["device"] = value
                 break
@@ -208,7 +208,20 @@ def normalize_config(user_config: Optional[Dict[str, Any]], kind: str) -> Dict[s
 
 def load_config_file(path: Union[str, Path], kind: str) -> Dict[str, Any]:
     """Load and normalize a documented JSON config file."""
-    with open(path) as handle:
+    path = Path(path).expanduser().resolve()
+    roots = os.environ.get("RNAFM_CONFIG_ROOTS")
+    allowed = (
+        [Path(item).expanduser().resolve() for item in roots.split(os.pathsep) if item]
+        if roots
+        else [get_script_root().resolve()]
+    )
+    if not any(root == path or root in path.parents for root in allowed):
+        raise ValueError(f"Config path is outside allowed roots: {path}")
+    if not path.is_file() or path.suffix.lower() != ".json":
+        raise ValueError(f"Config must be an existing JSON file: {path}")
+    if path.stat().st_size > 1_048_576:
+        raise ValueError(f"Config file is too large: {path}")
+    with path.open() as handle:
         return normalize_config(json.load(handle), kind)
 
 

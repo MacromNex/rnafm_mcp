@@ -27,7 +27,9 @@ except ImportError:
 # Add the repository without relying on the caller's cwd.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = Path(os.environ.get("RNAFM_REPO", PROJECT_ROOT / "repo" / "RNA-FM"))
+sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 sys.path.insert(0, str(REPO_ROOT))
+from lib.utils import require_model_path
 
 
 def write_utr_features_csv(output_dir, region_type, results):
@@ -88,9 +90,7 @@ def analyze_utr_function(input_fasta, output_dir, region_type="5UTR"):
 
     # Load RNA-FM model
     print("Loading RNA-FM model...")
-    model_path = os.environ.get("RNAFM_MODEL")
-    if not model_path:
-        raise RuntimeError("RNAFM_MODEL is not set to a verified checkpoint")
+    model_path = require_model_path("rna-fm", os.environ.get("RNAFM_MODEL"))
     model, alphabet = fm.pretrained.rna_fm_t12(model_path)
     batch_converter = alphabet.get_batch_converter()
     model.eval()

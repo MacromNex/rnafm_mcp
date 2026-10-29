@@ -544,6 +544,8 @@ def run_script(script_name, input_file, output_dir, use_mock=True):
         cmd = [sys.executable, str(script_path), "--input", input_file, "--output", str(output_dir)]
         if use_mock:
             cmd.append("--use-mock")
+        else:
+            cmd.append("--no-mock")
 
         print(f"Running: {' '.join(cmd)}")
         result = subprocess.run(cmd, capture_output=True, text=True, check=True)
@@ -559,7 +561,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', required=True)
     parser.add_argument('--analysis-type', default='all')
-    parser.add_argument('--use-mock', action='store_true')
+    mock = parser.add_mutually_exclusive_group()
+    mock.add_argument('--use-mock', dest='use_mock', action='store_true')
+    mock.add_argument('--no-mock', dest='use_mock', action='store_false')
+    parser.set_defaults(use_mock=True)
     args = parser.parse_args()
 
     output_dir = Path(args.output)
