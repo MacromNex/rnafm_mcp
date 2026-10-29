@@ -7,6 +7,7 @@ from typing import Union, Dict, Any, Optional
 import sys
 import importlib.util
 import hashlib
+import hmac
 import os
 import json
 
@@ -42,6 +43,12 @@ CONFIG_SECTIONS = {
         "embedding_dim": ("model", "embedding_dim"),
         "model_path": ("model", "path"),
     },
+}
+
+MODEL_HASH_ENV = {
+    "rna-fm": "RNAFM_MODEL_SHA256",
+    "mrna-fm": "RNAFM_MRNA_MODEL_SHA256",
+    "ss": "RNAFM_SS_MODEL_SHA256",
 }
 
 
@@ -93,7 +100,31 @@ def require_model_path(model_type: str, explicit: Optional[Union[str, Path]] = N
             roots.append(Path(value).expanduser().resolve().parent)
     if not any(root == candidate or root in candidate.parents for root in roots):
         raise ValueError(f"Model path is outside allowed roots: {candidate}")
+    verify_model_hash(candidate, model_type)
     return str(candidate)
+
+
+def verify_model_hash(path: Union[str, Path], model_type: str) -> None:
+    """Verify an optional expected SHA-256 before a checkpoint is loaded."""
+    env_name = MODEL_HASH_ENV.get(model_type)
+    if env_name is None:
+        return
+    expected = os.environ.get(env_name, "").strip().lower()
+    if not expected:
+        return
+    if len(expected) != 64 or any(char not in "0123456789abcdef" for char in expected):
+        raise ValueError(f"{env_name} must be a 64-character SHA-256 digest")
+
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    actual = digest.hexdigest()
+    if not hmac.compare_digest(actual, expected):
+        raise ValueError(
+            f"SHA-256 mismatch for {model_type} checkpoint: "
+            f"expected {expected}, got {actual}"
+        )
 
 
 def lazy_import_fm():

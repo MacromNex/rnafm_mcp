@@ -585,6 +585,7 @@ def main():
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', required=True)
+    parser.add_argument('--inputs-file', required=True)
     parser.add_argument('--analysis-type', default='all')
     mock = parser.add_mutually_exclusive_group()
     mock.add_argument('--use-mock', dest='use_mock', action='store_true')
@@ -595,9 +596,15 @@ def main():
     output_dir = Path(args.output)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    input_files = json.loads(os.environ['RNAFM_BATCH_INPUTS'])
+    with open(args.inputs_file) as handle:
+        input_files = json.load(handle)
     results = []
     failed_count = 0
+    selected_analyses = {
+        'embeddings': args.analysis_type in ['embeddings', 'all'],
+        'structure': args.analysis_type in ['structure', 'all'],
+        'classification': args.analysis_type in ['classification', 'all'],
+    }
 
     for i, input_file in enumerate(input_files):
         digest = hashlib.sha1(str(Path(input_file).resolve()).encode()).hexdigest()[:8]
@@ -609,17 +616,17 @@ def main():
 
         file_results = {"input_file": input_file}
 
-        if args.analysis_type in ['embeddings', 'all']:
+        if selected_analyses['embeddings']:
             result = run_script('rna_embeddings.py', input_file, str(file_output / 'embeddings'), args.use_mock)
             file_results['embeddings'] = result
             failed_count += result['status'] != 'success'
 
-        if args.analysis_type in ['structure', 'all']:
+        if selected_analyses['structure']:
             result = run_script('secondary_structure.py', input_file, str(file_output / 'structure'), args.use_mock)
             file_results['structure'] = result
             failed_count += result['status'] != 'success'
 
-        if args.analysis_type in ['classification', 'all']:
+        if selected_analyses['classification']:
             result = run_script('rna_classification.py', input_file, str(file_output / 'classification'), args.use_mock)
             file_results['classification'] = result
             failed_count += result['status'] != 'success'
@@ -629,6 +636,17 @@ def main():
     # Save summary
     with open(output_dir / 'batch_summary.json', 'w') as f:
         json.dump(results, f, indent=2, default=str)
+    with open(output_dir / 'batch_manifest.json', 'w') as f:
+        json.dump(
+            {
+                'total_files': len(input_files),
+                'total_steps': len(input_files) * sum(selected_analyses.values()),
+                'failed_count': failed_count,
+                'results_file': 'batch_summary.json',
+            },
+            f,
+            indent=2,
+        )
 
     print(f"Batch analysis completed. Results saved to {output_dir}")
     if failed_count:
@@ -643,27 +661,28 @@ if __name__ == "__main__":
     script_dir = Path(os.environ.get("RNAFM_BATCH_SCRIPT_DIR", MCP_ROOT / "tmp"))
     script_dir.mkdir(parents=True, exist_ok=True)
     batch_script_path = script_dir / f"temp_batch_script_{uuid.uuid4().hex}.py"
-    with open(batch_script_path, 'w') as f:
-        f.write(script_content)
+    batch_inputs_path = script_dir / f"batch_inputs_{uuid.uuid4().hex}.json"
 
     try:
+        batch_script_path.write_text(script_content)
+        batch_inputs_path.write_text(json.dumps(input_files))
         return job_manager.submit_job(
             script_path=str(batch_script_path),
             args={
+                "inputs_file": str(batch_inputs_path),
                 "analysis_type": analysis_type,
                 "use_mock": use_mock
             },
             job_name=job_name or f"batch_analysis_{len(input_files)}_files",
             output_dir=output_dir,
             env={
-                "RNAFM_BATCH_INPUTS": json.dumps(input_files),
                 "RNAFM_SCRIPTS_DIR": str(SCRIPTS_DIR),
             },
+            cleanup_paths=[str(batch_script_path), str(batch_inputs_path)],
         )
     except Exception as e:
-        # Clean up the temp script on error
-        if batch_script_path.exists():
-            batch_script_path.unlink()
+        batch_script_path.unlink(missing_ok=True)
+        batch_inputs_path.unlink(missing_ok=True)
         return {"status": "error", "error": f"Failed to submit batch job: {str(e)}"}
 
 
@@ -671,5 +690,47 @@ if __name__ == "__main__":
 # Entry Point
 # ==============================================================================
 
+
+def run_self_test() -> int:
+    """Verify MCP discovery and a mock tool call without starting stdio."""
+    import asyncio
+
+    from fastmcp import Client
+
+    async def check() -> dict:
+        async with Client(mcp) as client:
+            tools = await client.list_tools()
+            result = await client.call_tool(
+                "extract_rna_embeddings",
+                {
+                    "input_file": str(
+                        MCP_ROOT / "examples/data/example.fasta"
+                    ),
+                    "use_mock": True,
+                },
+            )
+            data = result.data
+            passed = (
+                len(tools) == 12
+                and data.get("status") == "success"
+                and data.get("processing_time", 0) > 0
+            )
+            return {
+                "status": "pass" if passed else "fail",
+                "tool_count": len(tools),
+                "mock_tool_status": data.get("status"),
+                "processing_time": data.get("processing_time"),
+            }
+
+    try:
+        payload = asyncio.run(check())
+    except Exception as exc:
+        payload = {"status": "fail", "error": str(exc)}
+    print(json.dumps(payload))
+    return 0 if payload["status"] == "pass" else 1
+
+
 if __name__ == "__main__":
+    if "--test" in sys.argv[1:]:
+        sys.exit(run_self_test())
     mcp.run()

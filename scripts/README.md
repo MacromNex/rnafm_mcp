@@ -191,6 +191,7 @@ Scripts include comprehensive error handling:
 
 - **Input validation**: Check file existence and format
 - **Fail-closed real mode**: Model or checkpoint failures return non-zero instead of fabricating success
+- **Optional model integrity pins**: `RNAFM_MODEL_SHA256`, `RNAFM_MRNA_MODEL_SHA256`, and `RNAFM_SS_MODEL_SHA256` are checked before loading
 - **Clear error messages**: Helpful messages for common issues
 - **Exit codes**: 0 for success, 1 for error (CLI usage)
 

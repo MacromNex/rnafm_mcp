@@ -226,6 +226,10 @@ Use classify_rna_sequences with input_file "examples/data/RF00005.fasta", num_cl
 }
 ```
 
+Completed output includes `batch_summary.json` and `batch_manifest.json`.
+`batch_manifest.json` records `total_files`, `total_steps`, and `failed_count`;
+any failed analysis step makes the job exit non-zero.
+
 ## Workflow Examples
 
 ### Quick Analysis (Synchronous)
@@ -362,6 +366,9 @@ python tests/simple_sync_tests.py
 
 # Server component checks
 python tests/test_mcp_tools.py
+
+# Headless MCP self-test
+python src/server.py --test
 
 # Run server in development mode
 cd src && python server.py

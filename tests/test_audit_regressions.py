@@ -203,6 +203,39 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             require_model_path("rna-fm", "/etc/passwd")
 
+    def test_expected_model_hash_is_enforced(self):
+        from lib.utils import require_model_path
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            checkpoint = root / "model.pth"
+            checkpoint.write_bytes(b"verified-checkpoint")
+            digest = __import__("hashlib").sha256(
+                checkpoint.read_bytes()
+            ).hexdigest()
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "RNAFM_MODEL_ROOTS": str(root),
+                    "RNAFM_MODEL_SHA256": digest,
+                },
+                clear=False,
+            ):
+                self.assertEqual(
+                    require_model_path("rna-fm", checkpoint),
+                    str(checkpoint.resolve()),
+                )
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "RNAFM_MODEL_ROOTS": str(root),
+                    "RNAFM_MODEL_SHA256": "0" * 64,
+                },
+                clear=False,
+            ):
+                with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                    require_model_path("rna-fm", checkpoint)
+
     def test_mcp_sync_tools_apply_config_file_before_defaults(self):
         import server
 
@@ -318,6 +351,94 @@ class ConfigTests(unittest.TestCase):
             )
             diagnostics = summary[0]["embeddings"]["diagnostics"]
             self.assertIn("Mock mode", diagnostics)
+
+    def test_batch_failure_writes_manifest_and_fails_job(self):
+        import server
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            submit = server.submit_batch_rna_analysis.fn(
+                [
+                    str(ROOT / "examples/data/example.fasta"),
+                    str(root / "missing.fasta"),
+                ],
+                analysis_type="embeddings",
+                output_dir=str(root / "batch"),
+                use_mock=True,
+            )
+            for _ in range(200):
+                status = server.get_job_status.fn(submit["job_id"])
+                if status["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(status["status"], "failed")
+            manifest = json.loads(
+                (root / "batch" / "batch_manifest.json").read_text()
+            )
+            self.assertEqual(manifest["failed_count"], 1)
+            self.assertEqual(manifest["total_steps"], 2)
+
+    def test_batch_uses_input_file_and_cleans_temporary_files(self):
+        import server
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            script_dir = root / "batch-scripts"
+            script_dir.mkdir()
+            with mock.patch.dict(
+                os.environ,
+                {"RNAFM_BATCH_SCRIPT_DIR": str(script_dir)},
+                clear=False,
+            ):
+                submit = server.submit_batch_rna_analysis.fn(
+                    [str(ROOT / "examples/data/example.fasta")],
+                    analysis_type="embeddings",
+                    output_dir=str(root / "batch"),
+                    use_mock=True,
+                )
+                for _ in range(200):
+                    status = server.get_job_status.fn(submit["job_id"])
+                    if status["status"] in ("completed", "failed"):
+                        break
+                    time.sleep(0.05)
+            self.assertEqual(status["status"], "completed")
+            self.assertEqual(list(script_dir.iterdir()), [])
+
+    def test_batch_passes_inputs_by_file_not_environment(self):
+        import server
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            script_dir = root / "batch-scripts"
+            script_dir.mkdir()
+            captured = {}
+
+            def fake_submit(**kwargs):
+                captured.update(kwargs)
+                return {"status": "submitted", "job_id": "fake"}
+
+            with mock.patch.dict(
+                os.environ,
+                {"RNAFM_BATCH_SCRIPT_DIR": str(script_dir)},
+                clear=False,
+            ), mock.patch.object(
+                server.job_manager, "submit_job", side_effect=fake_submit
+            ):
+                result = server.submit_batch_rna_analysis.fn(
+                    [str(ROOT / "examples/data/example.fasta")],
+                    analysis_type="embeddings",
+                    output_dir=str(root / "batch"),
+                    use_mock=True,
+                )
+            self.assertEqual(result["status"], "submitted")
+            env = captured["env"]
+            self.assertNotIn("RNAFM_BATCH_INPUTS", env)
+            inputs_file = Path(captured["args"]["inputs_file"])
+            self.assertTrue(inputs_file.is_file())
+            self.assertEqual(
+                json.loads(inputs_file.read_text()),
+                [str(ROOT / "examples/data/example.fasta")],
+            )
 
     def test_async_config_path_is_restricted(self):
         import server
@@ -916,6 +1037,34 @@ class JobManagerTests(unittest.TestCase):
             self.assertEqual(status["status"], "completed")
             self.assertTrue((requested / "done.txt").exists())
 
+    def test_output_inventory_excludes_preexisting_files(self):
+        from jobs.manager import JobManager
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            script = root / "probe.py"
+            script.write_text(
+                "import argparse,pathlib\n"
+                "p=argparse.ArgumentParser();p.add_argument('--output');"
+                "a=p.parse_args()\n"
+                "pathlib.Path(a.output,'new.txt').write_text('new')\n"
+            )
+            requested = root / "requested"
+            (requested / "old").mkdir(parents=True)
+            (requested / "existing.txt").write_text("existing")
+            (requested / "old" / "keep.txt").write_text("keep")
+            manager = JobManager(root / "jobs")
+            submit = manager.submit_job(
+                str(script), {}, "inventory", output_dir=str(requested)
+            )
+            for _ in range(100):
+                status = manager.get_job_status(submit["job_id"])
+                if status["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(status["status"], "completed")
+            self.assertEqual(status["output_files"], ["new.txt"])
+
     def test_output_dir_outside_allowed_roots_is_rejected(self):
         from jobs.manager import JobManager
 
@@ -1027,6 +1176,8 @@ class JobManagerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
             root = Path(tmp)
             marker = root / "launched"
+            cleanup_file = root / "cleanup.tmp"
+            cleanup_file.write_text("temporary")
             script = root / "probe.py"
             script.write_text(
                 "import pathlib,time\n"
@@ -1034,7 +1185,12 @@ class JobManagerTests(unittest.TestCase):
                 "time.sleep(2)\n"
             )
             manager = DeferredStartJobManager(root / "jobs")
-            submit = manager.submit_job(str(script), {}, "immediate-cancel")
+            submit = manager.submit_job(
+                str(script),
+                {},
+                "immediate-cancel",
+                cleanup_paths=[str(cleanup_file)],
+            )
             self.assertEqual(
                 manager.cancel_job(submit["job_id"])["status"], "success"
             )
@@ -1043,6 +1199,7 @@ class JobManagerTests(unittest.TestCase):
             time.sleep(0.3)
 
             self.assertFalse(marker.exists())
+            self.assertFalse(cleanup_file.exists())
             self.assertEqual(
                 manager.get_job_status(submit["job_id"])["status"],
                 "cancelled",
@@ -1197,6 +1354,19 @@ class McpMetricsTests(unittest.TestCase):
 
 
 class StdioOutputTests(unittest.TestCase):
+    def test_server_test_flag_runs_selftest(self):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "src/server.py"), "--test"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            cwd=str(ROOT),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["status"], "pass")
+        self.assertEqual(payload["tool_count"], 12)
+
     def test_sync_run_functions_write_progress_only_to_stderr(self):
         from rna_classification import run_rna_classification
         from rna_embeddings import run_rna_embeddings

@@ -9,7 +9,7 @@ import os
 import signal
 from pathlib import Path
 from datetime import datetime
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from loguru import logger
 
 from .store import JobStore, JobStatus
@@ -83,6 +83,7 @@ class JobManager:
         job_name: str = None,
         output_dir: Optional[str] = None,
         env: Optional[Dict[str, str]] = None,
+        cleanup_paths: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Submit a new job for background execution.
 
@@ -124,7 +125,15 @@ class JobManager:
         logger.info(f"Job {job_id} submitted: {script_path}")
 
         # Start job in background thread
-        self._start_job_async(job_id, script_path, args, job_dir, output_dir, env)
+        self._start_job_async(
+            job_id,
+            script_path,
+            args,
+            job_dir,
+            output_dir,
+            env,
+            cleanup_paths,
+        )
 
         return {
             "status": "submitted",
@@ -136,6 +145,7 @@ class JobManager:
         self, job_id: str, script_path: str, args: Dict, job_dir: Path,
         output_dir: Optional[str] = None,
         env: Optional[Dict[str, str]] = None,
+        cleanup_paths: Optional[List[str]] = None,
     ):
         """Start job execution in background thread.
 
@@ -147,7 +157,15 @@ class JobManager:
         """
         def run_job():
             try:
-                self._execute_job(job_id, script_path, args, job_dir, output_dir, env)
+                self._execute_job(
+                    job_id,
+                    script_path,
+                    args,
+                    job_dir,
+                    output_dir,
+                    env,
+                    cleanup_paths,
+                )
             except Exception as e:
                 logger.error(f"Job {job_id} execution failed: {e}")
                 with self._state_lock:
@@ -161,6 +179,7 @@ class JobManager:
                         metadata["error"] = f"Execution error: {str(e)}"
                         metadata["completed_at"] = datetime.now().isoformat()
                         self.store.save_metadata(job_id, metadata)
+                self._cleanup_files(cleanup_paths)
 
         thread = threading.Thread(target=run_job, daemon=True)
         thread.start()
@@ -172,6 +191,7 @@ class JobManager:
         self, job_id: str, script_path: str, args: Dict, job_dir: Path,
         output_dir: Optional[str] = None,
         env: Optional[Dict[str, str]] = None,
+        cleanup_paths: Optional[List[str]] = None,
     ):
         """Execute the actual job.
 
@@ -182,6 +202,7 @@ class JobManager:
             job_dir: Job output directory
         """
         output_path = job_dir / "output"
+        preexisting_output_files = set()
         with self._state_lock:
             metadata = self.store.load_metadata(job_id)
             if (
@@ -189,6 +210,7 @@ class JobManager:
                 or job_id in self._cancelled_jobs
                 or metadata.get("status") == JobStatus.CANCELLED.value
             ):
+                self._cleanup_files(cleanup_paths)
                 return
 
             metadata["status"] = JobStatus.RUNNING.value
@@ -224,6 +246,7 @@ class JobManager:
             )
             output_path = requested_output or job_dir / "output"
             output_path.mkdir(parents=True, exist_ok=True)
+            preexisting_output_files = self._snapshot_output_files(output_path)
             cmd.extend(["--output", str(output_path)])
 
             # Setup logging
@@ -264,7 +287,9 @@ class JobManager:
 
             if return_code == 0:
                 metadata["status"] = JobStatus.COMPLETED.value
-                metadata["output_files"] = self._collect_output_files(output_path)
+                metadata["output_files"] = self._collect_output_files(
+                    output_path, preexisting_output_files
+                )
                 logger.info(f"Job {job_id} completed successfully")
             else:
                 metadata["status"] = JobStatus.FAILED.value
@@ -288,24 +313,44 @@ class JobManager:
             with self._state_lock:
                 if job_id in self._cancelled_jobs:
                     self._running_processes.pop(job_id, None)
-                    return
-                latest = self.store.load_metadata(job_id) or metadata
-                latest["output_directory"] = str(output_path)
-                latest["requested_output_dir"] = (
-                    str(requested_output) if requested_output else None
-                )
-                if latest.get("status") != JobStatus.CANCELLED.value:
-                    metadata["output_directory"] = str(output_path)
-                    metadata["requested_output_dir"] = (
+                else:
+                    latest = self.store.load_metadata(job_id) or metadata
+                    latest["output_directory"] = str(output_path)
+                    latest["requested_output_dir"] = (
                         str(requested_output) if requested_output else None
                     )
-                    metadata["completed_at"] = datetime.now().isoformat()
-                    self.store.save_metadata(job_id, metadata)
-                else:
-                    self.store.save_metadata(job_id, latest)
-                self._running_processes.pop(job_id, None)
+                    if latest.get("status") != JobStatus.CANCELLED.value:
+                        metadata["output_directory"] = str(output_path)
+                        metadata["requested_output_dir"] = (
+                            str(requested_output) if requested_output else None
+                        )
+                        metadata["completed_at"] = datetime.now().isoformat()
+                        self.store.save_metadata(job_id, metadata)
+                    else:
+                        self.store.save_metadata(job_id, latest)
+                    self._running_processes.pop(job_id, None)
+                self._cleanup_files(cleanup_paths)
 
-    def _collect_output_files(self, output_dir: Path) -> list:
+    def _cleanup_files(self, paths: Optional[List[str]]) -> None:
+        for raw_path in paths or []:
+            try:
+                Path(raw_path).expanduser().unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning(
+                    f"Failed to remove temporary job file {raw_path}: {exc}"
+                )
+
+    def _snapshot_output_files(self, output_dir: Path) -> set:
+        """Return files present before a job writes to an external directory."""
+        return {
+            str(file_path.relative_to(output_dir))
+            for file_path in output_dir.rglob("*")
+            if file_path.is_file()
+        }
+
+    def _collect_output_files(
+        self, output_dir: Path, exclude: Optional[set] = None
+    ) -> list:
         """Collect list of output files created by the job.
 
         Args:
@@ -318,10 +363,13 @@ class JobManager:
             return []
 
         output_files = []
+        excluded = exclude or set()
         for file_path in output_dir.rglob("*"):
             if file_path.is_file():
                 relative_path = file_path.relative_to(output_dir)
-                output_files.append(str(relative_path))
+                relative_name = str(relative_path)
+                if relative_name not in excluded:
+                    output_files.append(relative_name)
 
         return sorted(output_files)
 

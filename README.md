@@ -117,6 +117,10 @@ python scripts/rna_embeddings.py \
 mamba activate ./env_py38
 export RNAFM_REPO=/absolute/path/to/RNA-FM
 export RNAFM_MODEL=/absolute/path/to/RNA-FM_pretrained.pth
+# Optional integrity pins, checked before model loading:
+# export RNAFM_MODEL_SHA256=<64-char sha256>
+# export RNAFM_MRNA_MODEL_SHA256=<64-char sha256>
+# export RNAFM_SS_MODEL_SHA256=<64-char sha256>
 python scripts/rna_embeddings.py \
   --input examples/data/example.fasta \
   --output results/embeddings \
@@ -443,6 +447,10 @@ Submit batch RNA analysis for all files:
 Process with all analysis types using mock mode
 ```
 
+Batch jobs write `batch_summary.json` for per-file details and `batch_manifest.json`
+with `total_files`, `total_steps`, and `failed_count`. Any failed step makes the
+job exit non-zero. Temporary script and input files are removed when the job ends.
+
 ---
 
 ## Demo Data
@@ -614,6 +622,9 @@ python tests/run_integration_tests.py
 ### Starting Dev Server
 
 ```bash
+# Run a headless MCP self-test without starting stdio
+python src/server.py --test
+
 # Run MCP server in dev mode
 mamba activate ./env
 fastmcp dev src/server.py
