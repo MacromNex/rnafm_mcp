@@ -32,6 +32,7 @@ class JobManager:
         self.store = JobStore(self.jobs_dir)
         self._running_processes: Dict[str, subprocess.Popen] = {}
         self._cancelled_jobs = set()
+        self._state_lock = threading.RLock()
 
         logger.info(f"JobManager initialized with jobs_dir: {self.jobs_dir}")
 
@@ -55,6 +56,11 @@ class JobManager:
         """
         if output_dir is None and args.get("output_dir"):
             output_dir = str(args["output_dir"])
+        if output_dir is not None:
+            if not str(output_dir).strip():
+                output_dir = None
+            else:
+                output_dir = str(self._validate_output_dir(output_dir))
         job_id = str(uuid.uuid4())[:8]
         job_dir = self.store.get_job_dir(job_id)
         job_dir.mkdir(parents=True, exist_ok=True)
@@ -104,15 +110,41 @@ class JobManager:
                 self._execute_job(job_id, script_path, args, job_dir, output_dir, env)
             except Exception as e:
                 logger.error(f"Job {job_id} execution failed: {e}")
-                metadata = self.store.load_metadata(job_id)
-                if metadata:
-                    metadata["status"] = JobStatus.FAILED.value
-                    metadata["error"] = f"Execution error: {str(e)}"
-                    metadata["completed_at"] = datetime.now().isoformat()
-                    self.store.save_metadata(job_id, metadata)
+                with self._state_lock:
+                    metadata = self.store.load_metadata(job_id)
+                    if (
+                        metadata
+                        and job_id not in self._cancelled_jobs
+                        and metadata.get("status") != JobStatus.CANCELLED.value
+                    ):
+                        metadata["status"] = JobStatus.FAILED.value
+                        metadata["error"] = f"Execution error: {str(e)}"
+                        metadata["completed_at"] = datetime.now().isoformat()
+                        self.store.save_metadata(job_id, metadata)
 
         thread = threading.Thread(target=run_job, daemon=True)
         thread.start()
+
+    def _validate_output_dir(self, output_dir: str) -> Path:
+        if not str(output_dir).strip():
+            raise ValueError("Output directory must not be blank")
+        candidate = Path(output_dir).expanduser().resolve()
+        project_root = Path(__file__).resolve().parents[2]
+        roots = [project_root]
+        configured = os.environ.get("RNAFM_OUTPUT_ROOTS")
+        if configured:
+            roots.extend(
+                Path(item).expanduser().resolve()
+                for item in configured.split(os.pathsep)
+                if item
+            )
+        if not any(root == candidate or root in candidate.parents for root in roots):
+            raise ValueError(f"Output directory is outside allowed roots: {candidate}")
+        if candidate == project_root:
+            raise ValueError("Output directory must not be the project root")
+        if candidate.exists() and not candidate.is_dir():
+            raise ValueError(f"Output path is not a directory: {candidate}")
+        return candidate
 
     def _execute_job(
         self, job_id: str, script_path: str, args: Dict, job_dir: Path,
@@ -127,18 +159,22 @@ class JobManager:
             args: Script arguments
             job_dir: Job output directory
         """
-        # Update status to running
-        metadata = self.store.load_metadata(job_id)
-        if not metadata:
-            return
+        output_path = job_dir / "output"
+        with self._state_lock:
+            metadata = self.store.load_metadata(job_id)
+            if (
+                not metadata
+                or job_id in self._cancelled_jobs
+                or metadata.get("status") == JobStatus.CANCELLED.value
+            ):
+                return
 
-        metadata["status"] = JobStatus.RUNNING.value
-        metadata["started_at"] = datetime.now().isoformat()
-        self.store.save_metadata(job_id, metadata)
+            metadata["status"] = JobStatus.RUNNING.value
+            metadata["started_at"] = datetime.now().isoformat()
+            self.store.save_metadata(job_id, metadata)
 
         try:
             requested_output = None
-            output_path = job_dir / "output"
             # Build command
             cmd = [sys.executable, str(Path(script_path).resolve())]
 
@@ -161,7 +197,9 @@ class JobManager:
                         cmd.extend([flag_name, str(value)])
 
             # Set output directory
-            requested_output = Path(output_dir).expanduser().resolve() if output_dir else None
+            requested_output = (
+                self._validate_output_dir(output_dir) if output_dir else None
+            )
             output_path = requested_output or job_dir / "output"
             output_path.mkdir(parents=True, exist_ok=True)
             cmd.extend(["--output", str(output_path)])
@@ -172,32 +210,35 @@ class JobManager:
 
             # Execute command
             with open(log_file, 'w') as log:
-                process = subprocess.Popen(
-                    cmd,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    cwd=str(Path.cwd()),
-                    env={**os.environ, **(env or {})},
-                    start_new_session=(os.name == "posix"),
-                )
-
-                # Track the process
-                self._running_processes[job_id] = process
+                with self._state_lock:
+                    current = self.store.load_metadata(job_id)
+                    if (
+                        job_id in self._cancelled_jobs
+                        or not current
+                        or current.get("status") == JobStatus.CANCELLED.value
+                    ):
+                        return
+                    process = subprocess.Popen(
+                        cmd,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        cwd=str(Path.cwd()),
+                        env={**os.environ, **(env or {})},
+                        start_new_session=(os.name == "posix"),
+                    )
+                    self._running_processes[job_id] = process
 
                 # Wait for completion
                 return_code = process.wait()
 
-            if job_id in self._cancelled_jobs:
-                return
-
-            current = self.store.load_metadata(job_id)
-            if current is not None:
-                metadata = current
-            if (
-                job_id in self._cancelled_jobs
-                or metadata.get("status") == JobStatus.CANCELLED.value
-            ):
-                return
+            with self._state_lock:
+                if job_id in self._cancelled_jobs:
+                    return
+                current = self.store.load_metadata(job_id)
+                if current is not None:
+                    metadata = current
+                if metadata.get("status") == JobStatus.CANCELLED.value:
+                    return
 
             if return_code == 0:
                 metadata["status"] = JobStatus.COMPLETED.value
@@ -209,29 +250,38 @@ class JobManager:
                 logger.error(f"Job {job_id} failed with return code {return_code}")
 
         except Exception as e:
-            metadata["status"] = JobStatus.FAILED.value
-            metadata["error"] = str(e)
+            with self._state_lock:
+                latest = self.store.load_metadata(job_id) or metadata
+                if (
+                    job_id not in self._cancelled_jobs
+                    and latest.get("status") != JobStatus.CANCELLED.value
+                ):
+                    latest["status"] = JobStatus.FAILED.value
+                    latest["error"] = str(e)
+                    self.store.save_metadata(job_id, latest)
+                    metadata = latest
             logger.error(f"Job {job_id} failed: {e}")
 
         finally:
-            if job_id in self._cancelled_jobs:
-                self._running_processes.pop(job_id, None)
-                return
-            latest = self.store.load_metadata(job_id) or metadata
-            latest["output_directory"] = str(output_path)
-            latest["requested_output_dir"] = (
-                str(requested_output) if requested_output else None
-            )
-            if latest.get("status") != JobStatus.CANCELLED.value:
-                metadata["output_directory"] = str(output_path)
-                metadata["requested_output_dir"] = (
+            with self._state_lock:
+                if job_id in self._cancelled_jobs:
+                    self._running_processes.pop(job_id, None)
+                    return
+                latest = self.store.load_metadata(job_id) or metadata
+                latest["output_directory"] = str(output_path)
+                latest["requested_output_dir"] = (
                     str(requested_output) if requested_output else None
                 )
-                metadata["completed_at"] = datetime.now().isoformat()
-                self.store.save_metadata(job_id, metadata)
-            else:
-                self.store.save_metadata(job_id, latest)
-            self._running_processes.pop(job_id, None)
+                if latest.get("status") != JobStatus.CANCELLED.value:
+                    metadata["output_directory"] = str(output_path)
+                    metadata["requested_output_dir"] = (
+                        str(requested_output) if requested_output else None
+                    )
+                    metadata["completed_at"] = datetime.now().isoformat()
+                    self.store.save_metadata(job_id, metadata)
+                else:
+                    self.store.save_metadata(job_id, latest)
+                self._running_processes.pop(job_id, None)
 
     def _collect_output_files(self, output_dir: Path) -> list:
         """Collect list of output files created by the job.
@@ -360,32 +410,36 @@ class JobManager:
         Returns:
             Success or error message
         """
-        # Check if job is running
-        if job_id in self._running_processes:
+        with self._state_lock:
+            process = self._running_processes.get(job_id)
+
+        if process is not None:
+            # A registered child process owns the cancellation.
             try:
-                process = self._running_processes[job_id]
-                self._cancelled_jobs.add(job_id)
-                if os.name == "posix":
-                    os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-                else:
-                    process.terminate()
-
-                # Wait a bit for graceful termination
-                time.sleep(1)
-                if process.poll() is None:
+                with self._state_lock:
+                    self._cancelled_jobs.add(job_id)
                     if os.name == "posix":
-                        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                        os.killpg(os.getpgid(process.pid), signal.SIGTERM)
                     else:
-                        process.kill()
+                        process.terminate()
 
-                # Update metadata
-                metadata = self.store.load_metadata(job_id)
-                if metadata:
-                    metadata["status"] = JobStatus.CANCELLED.value
-                    metadata["completed_at"] = datetime.now().isoformat()
-                    self.store.save_metadata(job_id, metadata)
+                    # Wait a bit for graceful termination
+                    time.sleep(1)
+                    if process.poll() is None:
+                        if os.name == "posix":
+                            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                        else:
+                            process.kill()
 
-                self._running_processes.pop(job_id, None)
+                    # Update metadata while holding the state lock so the worker
+                    # cannot overwrite the terminal cancellation status.
+                    metadata = self.store.load_metadata(job_id)
+                    if metadata:
+                        metadata["status"] = JobStatus.CANCELLED.value
+                        metadata["completed_at"] = datetime.now().isoformat()
+                        self.store.save_metadata(job_id, metadata)
+
+                    self._running_processes.pop(job_id, None)
                 logger.info(f"Job {job_id} cancelled")
                 return {"status": "success", "message": f"Job {job_id} cancelled"}
 
@@ -394,22 +448,41 @@ class JobManager:
                 return {"status": "error", "error": f"Failed to cancel job: {str(e)}"}
 
         else:
-            metadata = self.store.load_metadata(job_id)
-            if not metadata:
-                return {"status": "error", "error": f"Job {job_id} not found"}
+            with self._state_lock:
+                metadata = self.store.load_metadata(job_id)
+                if not metadata:
+                    return {"status": "error", "error": f"Job {job_id} not found"}
 
-            current_status = metadata.get("status")
-            if current_status in [JobStatus.COMPLETED.value, JobStatus.FAILED.value, JobStatus.CANCELLED.value]:
-                return {"status": "error", "error": f"Job {job_id} is already {current_status}"}
-            if current_status in [JobStatus.PENDING.value, JobStatus.RUNNING.value]:
-                self._cancelled_jobs.add(job_id)
-                metadata["status"] = JobStatus.CANCELLED.value
-                metadata["completed_at"] = datetime.now().isoformat()
-                metadata["error"] = "Cancelled after server restart; no live process was owned by this server"
-                self.store.save_metadata(job_id, metadata)
-                return {"status": "success", "message": f"Job {job_id} cancelled"}
-            else:
-                return {"status": "error", "error": f"Job {job_id} is not currently running"}
+                current_status = metadata.get("status")
+                if current_status in [
+                    JobStatus.COMPLETED.value,
+                    JobStatus.FAILED.value,
+                    JobStatus.CANCELLED.value,
+                ]:
+                    return {
+                        "status": "error",
+                        "error": f"Job {job_id} is already {current_status}",
+                    }
+                if current_status in [
+                    JobStatus.PENDING.value,
+                    JobStatus.RUNNING.value,
+                ]:
+                    self._cancelled_jobs.add(job_id)
+                    metadata["status"] = JobStatus.CANCELLED.value
+                    metadata["completed_at"] = datetime.now().isoformat()
+                    metadata["error"] = (
+                        "Cancelled before execution; no live process was "
+                        "owned by this server"
+                    )
+                    self.store.save_metadata(job_id, metadata)
+                    return {
+                        "status": "success",
+                        "message": f"Job {job_id} cancelled",
+                    }
+                return {
+                    "status": "error",
+                    "error": f"Job {job_id} is not currently running",
+                }
 
     def list_jobs(self, status: Optional[str] = None) -> Dict[str, Any]:
         """List all jobs, optionally filtered by status.

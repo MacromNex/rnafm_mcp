@@ -225,11 +225,13 @@ def load_config_file(path: Union[str, Path], kind: str) -> Dict[str, Any]:
     """Load and normalize a documented JSON config file."""
     path = Path(path).expanduser().resolve()
     roots = os.environ.get("RNAFM_CONFIG_ROOTS")
-    allowed = (
-        [Path(item).expanduser().resolve() for item in roots.split(os.pathsep) if item]
-        if roots
-        else [get_script_root().resolve()]
-    )
+    allowed = [get_script_root().resolve()]
+    if roots:
+        allowed.extend(
+            Path(item).expanduser().resolve()
+            for item in roots.split(os.pathsep)
+            if item
+        )
     if not any(root == path or root in path.parents for root in allowed):
         raise ValueError(f"Config path is outside allowed roots: {path}")
     if not path.is_file() or path.suffix.lower() != ".json":

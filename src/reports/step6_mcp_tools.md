@@ -65,7 +65,7 @@ Based on testing with the available scripts, all current operations complete in 
   "embeddings_shape": "(N, seq_length, 640)",
   "num_sequences": 3,
   "output_dir": "/path/to/output",
-  "processing_time": "0.8s"
+  "processing_time": 0.8
 }
 ```
 
@@ -98,7 +98,7 @@ Use extract_rna_embeddings with input_file "examples/data/example.fasta" and use
   "num_sequences": 3,
   "total_base_pairs": 92,
   "output_dir": "/path/to/output",
-  "processing_time": "0.5s"
+  "processing_time": 0.5
 }
 ```
 
@@ -133,7 +133,7 @@ Use predict_secondary_structure with input_file "examples/data/example.fasta", t
   "cluster_sizes": [480, 474],
   "silhouette_score": 0.015,
   "output_dir": "/path/to/output",
-  "processing_time": "2.1s"
+  "processing_time": 2.1
 }
 ```
 
@@ -238,7 +238,7 @@ Use extract_rna_embeddings with input_file "examples/data/example.fasta" and use
   "status": "success",
   "num_sequences": 3,
   "output_dir": "/tmp/embeddings",
-  "processing_time": "0.8s"
+  "processing_time": 0.8
 }
 ```
 

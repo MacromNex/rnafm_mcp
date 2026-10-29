@@ -473,7 +473,7 @@ The `configs/` directory contains configuration templates:
 
 ### Config Example
 
-`--config` / `config_file` accepts existing `.json` files under the project root by default. Additional roots can be allow-listed with `RNAFM_CONFIG_ROOTS` (OS path separator).
+`--config` / `config_file` accepts existing `.json` files under the project root by default. Additional config roots can be allow-listed with `RNAFM_CONFIG_ROOTS`; async output roots use `RNAFM_OUTPUT_ROOTS` (OS path separator).
 
 ```json
 {

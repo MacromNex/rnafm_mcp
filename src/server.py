@@ -19,6 +19,7 @@ import sys
 import os
 import json
 import uuid
+import time
 
 # Setup paths
 SCRIPT_DIR = Path(__file__).parent.resolve()
@@ -32,6 +33,15 @@ from loguru import logger
 
 # Create MCP server
 mcp = FastMCP("RNA-FM")
+
+
+def _submit_job_or_error(**kwargs) -> dict:
+    """Keep validation failures in the MCP tool error contract."""
+    try:
+        return job_manager.submit_job(**kwargs)
+    except (OSError, ValueError) as exc:
+        return {"status": "error", "error": str(exc)}
+
 
 # ==============================================================================
 # Job Management Tools (for async operations)
@@ -144,8 +154,8 @@ def extract_rna_embeddings(
     Example:
         extract_rna_embeddings("examples/data/example.fasta", "results/embeddings")
     """
+    started = time.perf_counter()
     from rna_embeddings import run_rna_embeddings
-
     try:
         options = {
             "input_file": input_file,
@@ -155,6 +165,7 @@ def extract_rna_embeddings(
         if use_mock is not None:
             options["use_mock"] = use_mock
         result = run_rna_embeddings(**options)
+        elapsed = round(time.perf_counter() - started, 3)
 
         # Extract key information for MCP response
         embeddings = result.get('embeddings', {})
@@ -173,7 +184,7 @@ def extract_rna_embeddings(
             "num_sequences": metadata.get('num_sequences', 0),
             "embeddings_shape": embedding_shape,
             "output_dir": result.get('output_dir'),
-            "processing_time": metadata.get('processing_time', 0),
+            "processing_time": elapsed,
             "metadata": metadata
         }
 
@@ -222,7 +233,7 @@ def submit_rna_embeddings(
     if use_mock is not None:
         job_args["use_mock"] = use_mock
 
-    return job_manager.submit_job(
+    return _submit_job_or_error(
         script_path=script_path,
         args=job_args,
         job_name=job_name or "rna_embeddings",
@@ -269,8 +280,8 @@ def predict_secondary_structure(
     Example:
         predict_secondary_structure("examples/data/example.fasta", "results/structures")
     """
+    started = time.perf_counter()
     from secondary_structure import run_secondary_structure
-
     try:
         options = {
             "input_file": input_file,
@@ -284,6 +295,7 @@ def predict_secondary_structure(
         if formats is not None:
             options["output_formats"] = formats
         result = run_secondary_structure(**options)
+        elapsed = round(time.perf_counter() - started, 3)
 
         # Extract key information for MCP response
         metadata = result.get('metadata', {})
@@ -293,7 +305,7 @@ def predict_secondary_structure(
             "num_sequences": metadata.get('num_sequences', 0),
             "total_base_pairs": metadata.get('total_base_pairs', 0),
             "output_dir": result.get('output_dir'),
-            "processing_time": metadata.get('processing_time', 0),
+            "processing_time": elapsed,
             "metadata": metadata
         }
 
@@ -347,7 +359,7 @@ def submit_secondary_structure(
     if formats is not None:
         job_args["formats"] = formats
 
-    return job_manager.submit_job(
+    return _submit_job_or_error(
         script_path=script_path,
         args=job_args,
         job_name=job_name or "secondary_structure",
@@ -396,8 +408,8 @@ def classify_rna_sequences(
     Example:
         classify_rna_sequences("examples/data/RF00005.fasta", "results/classification", num_clusters=2)
     """
+    started = time.perf_counter()
     from rna_classification import run_rna_classification
-
     try:
         options = {
             "input_file": input_file,
@@ -411,6 +423,7 @@ def classify_rna_sequences(
         if pca_components is not None:
             options["pca_components"] = pca_components
         result = run_rna_classification(**options)
+        elapsed = round(time.perf_counter() - started, 3)
 
         # Extract key information for MCP response
         metadata = result.get('metadata', {})
@@ -431,7 +444,7 @@ def classify_rna_sequences(
             ],
             "silhouette_score": metadata.get('silhouette_score', -1.0),
             "output_dir": result.get('output_dir'),
-            "processing_time": metadata.get('processing_time', 0),
+            "processing_time": elapsed,
             "metadata": metadata
         }
 
@@ -485,7 +498,7 @@ def submit_rna_classification(
     if pca_components is not None:
         job_args["pca_components"] = pca_components
 
-    return job_manager.submit_job(
+    return _submit_job_or_error(
         script_path=script_path,
         args=job_args,
         job_name=job_name or "rna_classification",

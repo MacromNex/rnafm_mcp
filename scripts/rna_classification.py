@@ -512,8 +512,7 @@ def main():
     # Load config if provided
     config = {}
     if args.config:
-        with open(args.config) as f:
-            config = normalize_config(json.load(f), "classification")
+        config = load_config_file(args.config, "classification")
 
     overrides = extract_overrides(args)
     if 'model_path' not in overrides:

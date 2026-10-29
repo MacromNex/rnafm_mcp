@@ -377,8 +377,7 @@ def main():
 
     config = {}
     if args.config:
-        with open(args.config) as f:
-            config = normalize_config(json.load(f), "embeddings")
+        config = load_config_file(args.config, "embeddings")
 
     overrides = extract_overrides(args)
     model_type = overrides.get('model_type', config.get('model_type', DEFAULT_CONFIG['model_type']))

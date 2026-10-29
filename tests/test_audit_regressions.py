@@ -25,10 +25,8 @@ SRC = ROOT / "src"
 EXAMPLES = ROOT / "examples"
 TEST_TMP_ROOT = Path(os.environ.get("RNAFM_TEST_TMPDIR", tempfile.gettempdir()))
 TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
-os.environ.setdefault(
-    "RNAFM_CONFIG_ROOTS",
-    f"{ROOT}{os.pathsep}{TEST_TMP_ROOT}",
-)
+os.environ["RNAFM_CONFIG_ROOTS"] = f"{ROOT}{os.pathsep}{TEST_TMP_ROOT}"
+os.environ["RNAFM_OUTPUT_ROOTS"] = f"{ROOT}{os.pathsep}{TEST_TMP_ROOT}"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(EXAMPLES))
@@ -181,6 +179,21 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_config_file(path, "embeddings")
 
+    def test_config_root_override_keeps_project_root_allowed(self):
+        from lib.utils import load_config_file
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            with mock.patch.dict(
+                os.environ,
+                {"RNAFM_CONFIG_ROOTS": str(Path(tmp))},
+                clear=False,
+            ):
+                config = load_config_file(
+                    ROOT / "configs/rna_embeddings_config.json",
+                    "embeddings",
+                )
+        self.assertIn("embedding_dim", config)
+
     def test_model_path_cannot_select_arbitrary_system_file(self):
         from lib.utils import require_model_path
 
@@ -279,6 +292,27 @@ class ConfigTests(unittest.TestCase):
                 time.sleep(0.05)
             log = server.get_job_log.fn(submit["job_id"])["log_lines"]
             self.assertNotIn("unrecognized arguments", "\n".join(log))
+
+    def test_async_config_path_is_restricted(self):
+        import server
+
+        with tempfile.TemporaryDirectory(dir=ROOT.parent) as tmp:
+            root = Path(tmp)
+            cfg = root / "outside.json"
+            cfg.write_text('{"processing":{"use_mock":true}}')
+            submit = server.submit_rna_embeddings.fn(
+                input_file=str(ROOT / "examples/data/example.fasta"),
+                output_dir=str(TEST_TMP_ROOT / "async-outside"),
+                config_file=str(cfg),
+            )
+            for _ in range(200):
+                status = server.get_job_status.fn(submit["job_id"])
+                if status["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(status["status"], "failed")
+            log = "\n".join(server.get_job_log.fn(submit["job_id"])["log_lines"])
+            self.assertIn("outside allowed roots", log)
 
 
 class CliTests(unittest.TestCase):
@@ -856,6 +890,112 @@ class JobManagerTests(unittest.TestCase):
             self.assertEqual(status["status"], "completed")
             self.assertTrue((requested / "done.txt").exists())
 
+    def test_output_dir_outside_allowed_roots_is_rejected(self):
+        from jobs.manager import JobManager
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            manager = JobManager(Path(tmp) / "jobs")
+            with self.assertRaises(ValueError):
+                manager.submit_job(
+                    str(Path(tmp) / "probe.py"),
+                    {},
+                    "outside",
+                    output_dir="/etc",
+                )
+
+    def test_mcp_submit_returns_structured_output_dir_error(self):
+        import server
+
+        result = server.submit_rna_embeddings.fn(
+            input_file=str(ROOT / "examples/data/example.fasta"),
+            output_dir="/etc",
+        )
+        self.assertEqual(result["status"], "error")
+        self.assertIn("outside allowed roots", result["error"])
+
+    def test_blank_output_dir_uses_isolated_job_directory(self):
+        from jobs.manager import JobManager
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            script = root / "probe.py"
+            script.write_text(
+                "import argparse,pathlib\n"
+                "p=argparse.ArgumentParser();p.add_argument('--output');"
+                "a=p.parse_args()\n"
+                "pathlib.Path(a.output,'done.txt').write_text('ok')\n"
+            )
+            manager = JobManager(root / "jobs")
+            previous = Path.cwd()
+            os.chdir(root)
+            try:
+                submit = manager.submit_job(
+                    str(script), {}, "blank-output", output_dir=""
+                )
+                for _ in range(100):
+                    status = manager.get_job_status(submit["job_id"])
+                    if status["status"] in ("completed", "failed"):
+                        break
+                    time.sleep(0.05)
+            finally:
+                os.chdir(previous)
+
+            self.assertEqual(status["status"], "completed")
+            job_output = root / "jobs" / submit["job_id"] / "output"
+            self.assertTrue((job_output / "done.txt").exists())
+            self.assertFalse((root / "done.txt").exists())
+
+    def test_existing_file_output_dir_is_rejected(self):
+        from jobs.manager import JobManager
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            output_file = root / "not-a-directory"
+            output_file.write_text("existing")
+            manager = JobManager(root / "jobs")
+            with self.assertRaisesRegex(ValueError, "not a directory"):
+                manager.submit_job(
+                    str(root / "probe.py"),
+                    {},
+                    "file-output",
+                    output_dir=str(output_file),
+                )
+
+    def test_immediate_cancel_does_not_relaunch_or_stick_running(self):
+        from jobs.manager import JobManager
+
+        class DeferredStartJobManager(JobManager):
+            def _start_job_async(self, *args, **kwargs):
+                self._deferred_start = (args, kwargs)
+
+            def start_deferred(self):
+                args, kwargs = self._deferred_start
+                super()._start_job_async(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            marker = root / "launched"
+            script = root / "probe.py"
+            script.write_text(
+                "import pathlib,time\n"
+                f"pathlib.Path({str(marker)!r}).write_text('launched')\n"
+                "time.sleep(2)\n"
+            )
+            manager = DeferredStartJobManager(root / "jobs")
+            submit = manager.submit_job(str(script), {}, "immediate-cancel")
+            self.assertEqual(
+                manager.cancel_job(submit["job_id"])["status"], "success"
+            )
+
+            manager.start_deferred()
+            time.sleep(0.3)
+
+            self.assertFalse(marker.exists())
+            self.assertEqual(
+                manager.get_job_status(submit["job_id"])["status"],
+                "cancelled",
+            )
+
     def test_running_job_after_restart_is_cancellable(self):
         from jobs.manager import JobManager
 
@@ -930,6 +1070,30 @@ class McpMetricsTests(unittest.TestCase):
         self.assertEqual(result["num_clusters"], 2)
         self.assertEqual(result["cluster_sizes"], [2, 1])
 
+    def test_sync_processing_time_is_measured(self):
+        import server
+
+        fake = {
+            "embeddings": {"x": __import__("numpy").ones((1, 2))},
+            "metadata": {
+                "num_sequences": 1,
+                "embedding_type": "Mock",
+                "embedding_shapes": {"x": (1, 2)},
+            },
+            "output_dir": None,
+        }
+
+        def slow(*args, **kwargs):
+            time.sleep(0.02)
+            return fake
+
+        with mock.patch("rna_embeddings.run_rna_embeddings", side_effect=slow):
+            result = server.extract_rna_embeddings.fn(
+                input_file=str(ROOT / "examples/data/example.fasta"),
+                use_mock=True,
+            )
+        self.assertGreater(result["processing_time"], 0)
+
 
 class DocumentationTests(unittest.TestCase):
     def test_readme_has_no_machine_specific_paths_and_correct_tool_count(self):
@@ -946,6 +1110,11 @@ class DocumentationTests(unittest.TestCase):
         text = (ROOT / "scripts" / "README.md").read_text()
         self.assertIn("Real mode fails closed", text)
         self.assertNotIn("auto-fallback to mock if model unavailable", text)
+
+    def test_mcp_report_uses_numeric_processing_time(self):
+        text = (ROOT / "src/reports/step6_mcp_tools.md").read_text()
+        self.assertNotIn('"processing_time": "', text)
+        self.assertIn('"processing_time": 0.8', text)
 
     def test_example_entrypoints_do_not_depend_on_redevelop_cwd(self):
         for path in sorted((ROOT / "examples").glob("use_case_*.py")):
