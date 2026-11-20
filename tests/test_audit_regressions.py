@@ -890,6 +890,61 @@ class ArtifactTests(unittest.TestCase):
 
 
 class JobManagerTests(unittest.TestCase):
+    def test_model_python_is_used_for_job_subprocess(self):
+        from jobs.manager import JobManager
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            job_root = root / "jobs"
+            output = root / "output"
+            output.mkdir()
+            manager = JobManager(job_root)
+            job_dir = job_root / "abc12345"
+            job_dir.mkdir(parents=True, exist_ok=True)
+            manager.store.save_metadata(
+                "abc12345",
+                {
+                    "job_id": "abc12345",
+                    "job_name": "interpreter-contract",
+                    "script": "/tmp/probe.py",
+                    "args": {},
+                    "requested_output_dir": str(output),
+                    "status": "pending",
+                    "submitted_at": "2026-11-20T00:00:00",
+                    "started_at": None,
+                    "completed_at": None,
+                    "error": None,
+                    "output_files": [],
+                },
+            )
+            captured = {}
+
+            class Process:
+                def wait(self):
+                    return 0
+
+            def fake_popen(cmd, **kwargs):
+                captured["cmd"] = cmd
+                return Process()
+
+            with mock.patch.dict(
+                os.environ,
+                {"RNAFM_MODEL_PYTHON": "/opt/model-env/bin/python"},
+            ), mock.patch.object(
+                manager.store, "get_job_dir", return_value=job_dir
+            ), mock.patch(
+                "jobs.manager.subprocess.Popen", side_effect=fake_popen
+            ):
+                manager._execute_job(
+                    "abc12345",
+                    str(root / "probe.py"),
+                    {},
+                    job_dir,
+                    str(output),
+                )
+
+        self.assertEqual(captured["cmd"][0], "/opt/model-env/bin/python")
+
     def test_subprocess_uses_current_interpreter_and_absolute_input(self):
         from jobs.manager import JobManager
 
@@ -1233,6 +1288,48 @@ class JobManagerTests(unittest.TestCase):
 
 
 class McpMetricsTests(unittest.TestCase):
+    def test_sync_real_embeddings_run_through_model_python(self):
+        import server
+
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            root = Path(tmp)
+            output = root / "embeddings"
+            captured = {}
+
+            def fake_run(cmd, **kwargs):
+                captured["cmd"] = cmd
+                output.mkdir(parents=True)
+                np = __import__("numpy")
+                np.save(output / "one_embeddings.npy", np.zeros((4, 640)))
+                (output / "embeddings_summary.txt").write_text(
+                    "RNA Embedding Extraction Summary (Real RNA-FM)\n"
+                    "Number of sequences: 1\n"
+                )
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "RNAFM_MODEL_PYTHON": "/opt/model-env/bin/python",
+                    "RNAFM_OUTPUT_ROOTS": str(root),
+                },
+            ), mock.patch(
+                "rna_embeddings.run_rna_embeddings",
+                side_effect=AssertionError("server interpreter path must not run"),
+            ), mock.patch(
+                "subprocess.run", side_effect=fake_run
+            ):
+                result = server.extract_rna_embeddings.fn(
+                    str(ROOT / "examples/data/example.fasta"),
+                    str(output),
+                    use_mock=False,
+                )
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["num_sequences"], 1)
+        self.assertEqual(result["embeddings_shape"], [4, 640])
+        self.assertEqual(captured["cmd"][0], "/opt/model-env/bin/python")
+
     def test_sync_tools_reject_protected_output_directories(self):
         import server
 

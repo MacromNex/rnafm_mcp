@@ -20,6 +20,8 @@ import os
 import json
 import uuid
 import time
+import subprocess
+import tempfile
 
 # Setup paths
 SCRIPT_DIR = Path(__file__).parent.resolve()
@@ -41,6 +43,65 @@ def _submit_job_or_error(**kwargs) -> dict:
         return job_manager.submit_job(**kwargs)
     except (OSError, ValueError) as exc:
         return {"status": "error", "error": str(exc)}
+
+
+def _run_sync_embeddings_with_model_python(
+    *,
+    input_file: str,
+    output_file: Optional[str],
+    config_file: Optional[str],
+    started: float,
+) -> dict:
+    import numpy as np
+
+    model_python = os.environ.get("RNAFM_MODEL_PYTHON", sys.executable)
+    destination = output_file or tempfile.mkdtemp(
+        prefix="rnafm_sync_", dir=str(MCP_ROOT / "tmp")
+    )
+    destination_path = validate_output_dir(destination)
+    cmd = [
+        model_python,
+        str(SCRIPTS_DIR / "rna_embeddings.py"),
+        "--input",
+        input_file,
+        "--output",
+        str(destination_path),
+        "--no-mock",
+    ]
+    if config_file:
+        cmd.extend(["--config", config_file])
+    completed = subprocess.run(
+        cmd,
+        cwd=str(MCP_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or completed.stdout.strip()
+        raise RuntimeError(
+            f"Model-process embedding extraction failed with exit "
+            f"{completed.returncode}: {detail[:1000]}"
+        )
+    shapes = {}
+    for path in sorted(destination_path.glob("*_embeddings.npy")):
+        array = np.load(path, allow_pickle=False)
+        shapes[path.stem.removesuffix("_embeddings")] = list(array.shape)
+    return {
+        "status": "success",
+        "num_sequences": len(shapes),
+        "embeddings_shape": next(iter(shapes.values()), [0, 0]),
+        "output_dir": str(destination_path),
+        "processing_time": round(time.perf_counter() - started, 3),
+        "metadata": {
+            "input_file": input_file,
+            "num_sequences": len(shapes),
+            "embedding_type": "Real RNA-FM",
+            "embedding_shapes": shapes,
+            "execution_interpreter": model_python,
+        },
+    }
 
 
 # ==============================================================================
@@ -159,6 +220,13 @@ def extract_rna_embeddings(
     try:
         if output_file:
             validate_output_dir(output_file)
+        if use_mock is not True and os.environ.get("RNAFM_MODEL_PYTHON"):
+            return _run_sync_embeddings_with_model_python(
+                input_file=input_file,
+                output_file=output_file,
+                config_file=config_file,
+                started=started,
+            )
         options = {
             "input_file": input_file,
             "output_file": output_file,

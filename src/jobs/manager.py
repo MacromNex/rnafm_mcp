@@ -220,7 +220,10 @@ class JobManager:
         try:
             requested_output = None
             # Build command
-            cmd = [sys.executable, str(Path(script_path).resolve())]
+            cmd = [
+                os.environ.get("RNAFM_MODEL_PYTHON", sys.executable),
+                str(Path(script_path).resolve()),
+            ]
 
             # Add arguments
             for key, value in args.items():
