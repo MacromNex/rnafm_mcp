@@ -18,6 +18,12 @@ jobs:
       packages: write
 
     steps:
+      # Model images are 5-25 GB; the stock runner has ~14 GB free
+      - name: Free runner disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: true
+
       - uses: actions/checkout@v4
 
       - name: Set lowercase image name
