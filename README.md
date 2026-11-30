@@ -2,6 +2,26 @@
 
 > RNA sequence analysis tools powered by RNA Foundation Models, accessible via Model Context Protocol (MCP)
 
+## Quick Start with Docker
+
+### Approach 1: Pull Pre-built Image from GitHub
+```bash
+docker pull ghcr.io/macromnex/rnafm_mcp:latest
+claude mcp add rnafm -- docker run -i --rm --user `id -u`:`id -g` --gpus all --ipc=host -v `pwd`:`pwd` ghcr.io/macromnex/rnafm_mcp:latest
+```
+
+### Approach 2: Build Docker Image Locally
+```bash
+git clone https://github.com/MacromNex/rnafm_mcp.git
+cd rnafm_mcp
+docker build -t rnafm_mcp:latest .
+claude mcp add rnafm -- docker run -i --rm --user `id -u`:`id -g` --gpus all --ipc=host -v `pwd`:`pwd` rnafm_mcp:latest
+```
+
+**Note:** Run from your project directory; `` `pwd` `` is mounted so the server can read your inputs and write outputs.
+Use absolute paths under that directory for input and output files.
+Requires Docker with the NVIDIA runtime. RNA-FM, mRNA-FM and the RNA-FM-ResNet secondary-structure weights are baked into the image.
+
 ## Table of Contents
 - [Overview](#overview)
 - [Installation](#installation)

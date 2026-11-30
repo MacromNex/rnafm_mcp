@@ -1,0 +1,38 @@
+{
+  "mcp_name": "rnafm_mcp",
+  "image": "rnafm_mcp:latest",
+  "docker_volumes": [],
+  "image_size": "~8.4 GB (layers)",
+  "gpu": true,
+  "docker_args": [
+    "--gpus",
+    "all",
+    "--ipc=host"
+  ],
+  "weights_baked": [
+    "RNA-FM_pretrained.pth",
+    "file_mRNA-FM_pretrained.pth (mRNA-FM)",
+    "RNA-FM-ResNet_PDB-All.pth"
+  ],
+  "smoke_test": {
+    "initialize": "pass",
+    "tools_list": 12,
+    "sync_call": {
+      "tool": "extract_rna_embeddings",
+      "result": "pass",
+      "evidence": "Model loaded successfully on cuda; but output is Mock (fallback), see known_issues"
+    },
+    "async_job": {
+      "tool": "submit_rna_embeddings",
+      "result": "pass"
+    }
+  },
+  "known_issues": [
+    "scripts/rna_embeddings.py:172 and scripts/rna_classification.py:175 request repr_layers=[33] (ESM default) but RNA-FM has 12 layers -> KeyError 33 -> silent 'Mock (fallback)' embeddings (pre-existing; real model never used, in or out of Docker)",
+    "secondary_structure: real model loads, then 'too many indices for tensor of dimension 2' -> Mock (fallback) (pre-existing script bug)",
+    "submit_secondary_structure: job manager passes formats as 'npy,txt,ct' but argparse uses nargs -> exit 2 (pre-existing)",
+    "Sync tools print progress to stdout inside the server process (stray non-JSON lines on MCP stdio)",
+    "Local ~/.cache/torch/hub/checkpoints/RNA-FM_pretrained.pth is 107 MB vs 1.19 GB official -> likely truncated; the official CUHK URL now returns 403 (HF mirror cuhkaih/rnafm used)"
+  ],
+  "status": "partial"
+}
